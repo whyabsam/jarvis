@@ -4,7 +4,7 @@ A browser voice assistant with an Iron Man holographic interface. Say **"Hey Jar
 
 No account, no API key, no cloud bill. The model runs on your machine; the only network traffic is what JARVIS deliberately fetches when you ask it to look something up. **ElevenLabs is an optional add-on** that gives JARVIS a better voice and sharper hearing; without it he speaks and listens through the browser's own speech, and everything still works.
 
-> This is the **Ollama edition** of [adewaskar/jarvis](https://github.com/adewaskar/jarvis). The original runs Claude Code headless through the Claude Agent SDK. This fork replaces that brain with `bridge/ollama.mjs`, which speaks Ollama's `/api/chat` and runs its own tool loop. The face, voice pipeline, HUD and security model are unchanged. See [What changed](#what-changed-from-upstream).
+> This is the **Ollama edition** of [adewaskar/jarvis](https://github.com/adewaskar/jarvis), forked at [whyabsam/jarvis](https://github.com/whyabsam/jarvis). The original runs Claude Code headless through the Claude Agent SDK. This fork replaces that brain with `bridge/ollama.mjs`, which speaks Ollama's `/api/chat` and runs its own tool loop. The face, voice pipeline, HUD and security model are unchanged. See [What changed](#what-changed-from-upstream).
 
 ---
 
@@ -207,12 +207,10 @@ Everything is optional. Frontend settings live in `.env.local` (copy `.env.examp
 
 | Variable | Effect |
 | --- | --- |
-| `VITE_BACKEND` | `bridge` (default) or `direct` |
 | `VITE_BRIDGE_URL` | Where to reach the bridge |
 | `VITE_TTS_ENGINE` | `system` or `kokoro` |
 | `VITE_KOKORO_VOICE` | Voice for the Kokoro engine |
-| `VITE_USE_ELEVENLABS` | Force the ElevenLabs voice on |
-| `VITE_ANTHROPIC_API_KEY` | Direct mode only |
+| `VITE_USE_ELEVENLABS` | Force the ElevenLabs voice on (needs the key on the bridge) |
 
 ### Adding an ElevenLabs key
 
@@ -264,6 +262,7 @@ The bridge's defences live in `bridge/server.mjs`, `bridge/ollama.mjs` and `brid
 - `bridge/ollama.mjs` is new: the brain, the NDJSON client, the tool loop and the local tool registry.
 - `bridge/server.mjs` no longer imports the Claude Agent SDK, MCP discovery, the Chrome relay or the camera. The HTTP surface (health, speech, transcription, file/media/page proxies) and the persona prompt are unchanged.
 - `bridge/ui.mjs` and `bridge/panels.mjs` now export their tool definitions (`uiTools`, `displayTools`) so the same schemas feed both the old SDK wrapper and the Ollama registry. The Claude wrappers remain for reference.
+- The browser-direct Anthropic path is gone: `src/lib/anthropic.ts`, `VITE_BACKEND`, `VITE_ANTHROPIC_API_KEY`, the `VITE_*_MCP_URL`/token block and the `@anthropic-ai/sdk` dependency were removed. The bridge is the only brain, so there is no second code path to keep working.
 - `test/mcp-allowlist.test.mjs` is gone with the MCP feature; `test/ollama.test.mjs` replaces it.
 - `scripts/setup.mjs` checks Ollama and the model instead of the `claude` CLI.
 
@@ -271,6 +270,6 @@ The bridge's defences live in `bridge/server.mjs`, `bridge/ollama.mjs` and `brid
 
 ## Credits & licence
 
-MIT. Original project by [adewaskar](https://github.com/adewaskar/jarvis); this fork swaps the brain.
+MIT. Original project by [adewaskar](https://github.com/adewaskar/jarvis); this fork ([whyabsam/jarvis](https://github.com/whyabsam/jarvis)) swaps the brain.
 
 The boot sound and any tracks in `public/audio/` ship with the project for the demo. If you go on to monetise something built on this, clearing the rights to that audio is your responsibility.

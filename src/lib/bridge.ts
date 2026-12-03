@@ -1,14 +1,8 @@
-import type { AskHandlers } from './anthropic'
 import type { Blade, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
 
 /**
  * Client for the local bridge (see bridge/server.mjs).
- *
- * Same `ask()` shape as the browser-direct path, so App.tsx doesn't care which
- * brain is behind it. The difference is what's reachable: this one runs on your
- * machine, so JARVIS can drive the HUD, read the workspace and search the web
- * through the bridge's read-only tools.
  *
  * The socket is the session. The bridge holds one conversation per connection
  * and the whole exchange lives inside it, so a dropped socket silently wipes
@@ -16,6 +10,13 @@ import { BRIDGE_WS_URL } from '../config'
  * shows it. That is why the reconnect below is loud rather than invisible:
  * `watchConnection` exists so the HUD can say so.
  */
+
+export type AskHandlers = {
+  /** Fires for each chunk of the spoken answer. */
+  onText: (delta: string) => void
+  /** Fires when the model starts running a tool. */
+  onTool: (name: string) => void
+}
 
 /** Anything the bridge sends. Deliberately loose — a frame from a future
  *  bridge build should be ignored, not crash the turn. */
