@@ -332,17 +332,8 @@ const noCameraSchema = {
     .describe('What is being opened. See the tool description.'),
 }
 
-export function displayServer(emit, emitBlade, { camera = true } = {}) {
-  return createSdkMcpServer({
-    name: 'jarvis',
-    version: '1.0.0',
-    instructions:
-      'The JARVIS heads-up display. Use `display` to put content on screen ' +
-      'alongside what you say.',
-    // Never defer this behind tool search — if the model has to go looking for
-    // it, it won't occur to it to show anything.
-    alwaysLoad: true,
-    tools: [
+export function displayTools(emit, emitBlade, { camera = true } = {}) {
+  return [
       tool('display', DESCRIPTION, schema, async (args) => {
         // Refuse rather than warn. Emitting anyway put a blank card on screen
         // and told the model nothing, so it had no reason to try again; handed
@@ -441,7 +432,24 @@ export function displayServer(emit, emitBlade, { camera = true } = {}) {
           return { content: [{ type: 'text', text: JSON.stringify(report, null, 1) }] }
         },
       ),
-    ],
+  ]
+}
+
+/**
+ * The same tools wrapped as an SDK MCP server, for the Claude brain. The Ollama
+ * brain consumes `displayTools` directly.
+ */
+export function displayServer(emit, emitBlade, opts = {}) {
+  return createSdkMcpServer({
+    name: 'jarvis',
+    version: '1.0.0',
+    instructions:
+      'The JARVIS heads-up display. Use `display` to put content on screen ' +
+      'alongside what you say.',
+    // Never defer this behind tool search — if the model has to go looking for
+    // it, it won't occur to it to show anything.
+    alwaysLoad: true,
+    tools: displayTools(emit, emitBlade, opts),
   })
 }
 

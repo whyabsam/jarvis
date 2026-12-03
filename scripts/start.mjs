@@ -5,9 +5,6 @@
  * Two long-running processes normally mean two terminals. This launcher spawns
  * both as children, tags their output so you can tell them apart, and shuts
  * them down together on Ctrl-C — no extra dependency, just Node.
- *
- * Pass --writes to allow JARVIS to take real actions (drive the phone, the
- * browser, send things): `npm start -- --writes`.
  */
 
 import { spawn } from 'node:child_process'
@@ -43,8 +40,6 @@ function vendorWasm() {
     console.warn(`  could not vendor the hand-tracking runtime: ${err.message}`)
   }
 }
-
-const writes = process.argv.includes('--writes')
 
 // A dim label per process, so the interleaved logs stay readable.
 const paint = (tag, colour) => (line) =>
@@ -97,7 +92,7 @@ process.on('SIGTERM', () => shutdown(0))
  *
  * The bridge only trusts WebSocket origins on localhost:5173-5199 and
  * 4173-4199, which is the right default — a socket that any local page can open
- * is a socket that drives every MCP server on the machine. But a launcher that
+ * is a socket that drives every tool on the machine. But a launcher that
  * assigns a port outside that range produces the single most confusing failure
  * this project has: the interface loads, the reactor spins, the microphone
  * hears you, and the brain answers nothing, because the handshake is being 403'd
@@ -105,7 +100,7 @@ process.on('SIGTERM', () => shutdown(0))
  * without widening what the bridge trusts by default.
  */
 const port = process.env.PORT
-const bridgeEnv = writes ? { JARVIS_ALLOW_WRITES: '1' } : {}
+const bridgeEnv = {}
 if (port) {
   bridgeEnv.JARVIS_ALLOWED_ORIGINS = `http://localhost:${port},http://127.0.0.1:${port}`
   console.log(`  serving the face on port ${port}; the bridge will accept it.\n`)

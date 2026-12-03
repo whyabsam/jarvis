@@ -245,6 +245,16 @@ function readableText(body) {
   return parts.join(' ')
 }
 
+/**
+ * The article text, for a brain that reads rather than renders.
+ *
+ * Same extraction the reader view uses, so what JARVIS summarises and what the
+ * blade displays cannot disagree about what the page said.
+ */
+export function articleText(html) {
+  return readableText(articleBody(html))
+}
+
 /** Absolute-ise a URL found in the document against the page it came from. */
 function absolute(href, base) {
   try {

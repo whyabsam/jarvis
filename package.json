@@ -2,7 +2,7 @@
   "name": "jarvis",
   "private": true,
   "version": "0.0.0",
-  "description": "A browser voice assistant with an Iron Man holographic interface, driven by Claude Code through a small Node bridge.",
+  "description": "A browser voice assistant with an Iron Man holographic interface, driven by a local Ollama model through a small Node bridge.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -16,7 +16,6 @@
     "test": "node --test",
     "preview": "vite preview",
     "bridge": "node bridge/server.mjs",
-    "bridge:writes": "node bridge/server.mjs --writes",
     "setup": "node scripts/setup.mjs"
   },
   "dependencies": {

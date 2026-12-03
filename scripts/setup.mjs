@@ -2,115 +2,108 @@
 // JARVIS preflight — a friendly, advisory check you run with `npm run setup`.
 //
 // It changes nothing and installs nothing. It looks at your machine, tells you
-// what is ready and what is missing, and prints the two commands that start
-// JARVIS. Every check degrades to a single friendly line if something is not
-// there, and the script always exits 0 — it is advice, not a gate.
+// what is ready and what is missing, and prints the commands that start JARVIS.
+// Every check degrades to a single friendly line if something is not there, and
+// the script always exits 0 — it is advice, not a gate.
 
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process'
+import { totalmem } from 'node:os'
 
-const tick = '  ok  ';
-const warn = ' note ';
-const info = '  ·   ';
+const tick = '  ok  '
+const warn = ' note '
+const info = '  ·   '
 
 function line(tag, msg) {
-  console.log(`[${tag}] ${msg}`);
+  console.log(`[${tag}] ${msg}`)
 }
 
-console.log('');
-console.log('JARVIS preflight — checking your machine (nothing is changed)');
-console.log('------------------------------------------------------------');
+console.log('')
+console.log('JARVIS preflight — checking your machine (nothing is changed)')
+console.log('------------------------------------------------------------')
 
 // --- Node version --------------------------------------------------------
 try {
-  const major = Number(process.versions.node.split('.')[0]);
+  const major = Number(process.versions.node.split('.')[0])
   if (Number.isFinite(major) && major >= 20) {
-    line(tick, `Node.js ${process.versions.node} (20+ required).`);
+    line(tick, `Node.js ${process.versions.node} (20+ required).`)
   } else {
-    line(warn, `Node.js ${process.versions.node} is below 20. Please upgrade — the bridge needs Node 20 or newer.`);
+    line(warn, `Node.js ${process.versions.node} is below 20. Please upgrade — the bridge needs Node 20 or newer.`)
   }
 } catch {
-  line(warn, 'Could not read the Node.js version. JARVIS needs Node 20 or newer.');
+  line(warn, 'Could not read the Node.js version. JARVIS needs Node 20 or newer.')
 }
 
-// --- Claude CLI on PATH ---------------------------------------------------
-let claudeFound = false;
-try {
-  const res = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 10000 });
-  if (res.status === 0 && res.stdout) {
-    claudeFound = true;
-    line(tick, `Claude CLI found: ${res.stdout.trim()}`);
-  }
-} catch {
-  // ignore — handled below
-}
-if (!claudeFound) {
-  line(warn, 'Claude CLI not found on your PATH.');
-  line(info, 'Install it: npm install -g @anthropic-ai/claude-code');
-  line(info, '  (or the platform installer at https://docs.claude.com/en/docs/claude-code)');
-  line(info, 'Then run `claude` once and complete login. The bridge uses that login — no API key needed.');
-}
+// --- Ollama --------------------------------------------------------------
+const host = (
+  process.env.JARVIS_OLLAMA_HOST?.trim() ||
+  process.env.OLLAMA_HOST?.trim() ||
+  'http://127.0.0.1:11434'
+).replace(/\/+$/, '')
+const wanted = process.env.JARVIS_OLLAMA_MODEL?.trim() || 'qwen3.5:4b'
 
-// --- ~/.claude.json and MCP servers --------------------------------------
-const claudeJsonPath = join(homedir(), '.claude.json');
-let mcpCount = 0;
-try {
-  const raw = readFileSync(claudeJsonPath, 'utf8');
-  let parsed = {};
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    parsed = {};
-  }
-  const servers = parsed && typeof parsed.mcpServers === 'object' && parsed.mcpServers ? parsed.mcpServers : {};
-  mcpCount = Object.keys(servers).length;
-  if (mcpCount > 0) {
-    line(tick, `~/.claude.json found with ${mcpCount} MCP server${mcpCount === 1 ? '' : 's'} configured.`);
-  } else {
-    line(info, '~/.claude.json found, but no MCP servers are configured yet. JARVIS still answers and drives its own interface.');
-  }
-} catch {
-  line(info, '~/.claude.json not found yet. It appears once you run `claude` and log in. JARVIS works without any MCP servers.');
-}
-
-// --- ElevenLabs key (env or the elevenlabs MCP entry) --------------------
-function findElevenLabsKey() {
-  if (process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_API_KEY.trim()) {
-    return 'environment (ELEVENLABS_API_KEY)';
-  }
-  try {
-    const raw = readFileSync(claudeJsonPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    const servers = parsed && parsed.mcpServers ? parsed.mcpServers : {};
-    const el = servers.elevenlabs;
-    const env = el && el.env ? el.env : {};
-    if (env.ELEVENLABS_API_KEY && String(env.ELEVENLABS_API_KEY).trim()) {
-      return 'the elevenlabs MCP server in ~/.claude.json';
-    }
-  } catch {
-    // ignore — no key discoverable
-  }
-  return null;
-}
-
-const elSource = findElevenLabsKey();
-if (elSource) {
-  line(tick, `Premium voice available — ElevenLabs key found via ${elSource}.`);
+const installed = spawnSync('ollama', ['--version'], { encoding: 'utf8', timeout: 8000 })
+if (installed.error) {
+  line(warn, 'Ollama is not on your PATH.')
+  line(info, 'Install it from https://ollama.com/download — it is the brain, and it is free.')
+  line(info, 'Then run: ollama pull ' + wanted)
 } else {
-  line(info, 'No ElevenLabs key found — JARVIS will use browser speech (that is completely fine).');
-  line(info, '  Optional: add ELEVENLABS_API_KEY for a better voice and Scribe transcription. The free tier is enough for a demo.');
+  line(tick, `Ollama ${String(installed.stdout ?? '').trim() || 'installed'}.`)
 }
 
-// --- How to run ----------------------------------------------------------
-console.log('');
-console.log('To run JARVIS, open two terminals:');
-console.log('  1)  npm run bridge      # the brain (Claude Code, headless)');
-console.log('  2)  npm run dev         # the face (open http://localhost:5173 in Chrome)');
-console.log('');
-console.log('Then click INITIALISE and say "Hey Jarvis".');
-console.log('To let JARVIS take real actions (phone, browser, sending), run `npm run bridge:writes` instead of `npm run bridge`.');
-console.log('');
+let listed = null
+try {
+  const res = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(4000) })
+  if (res.ok) {
+    const body = await res.json()
+    listed = (body.models ?? []).map((m) => String(m.name ?? ''))
+  }
+} catch {
+  // handled below
+}
 
-process.exit(0);
+if (!listed) {
+  line(warn, `Ollama is not answering at ${host}.`)
+  line(info, 'Start it with `ollama serve` (or open the Ollama app), then run this again.')
+} else {
+  const has = listed.some((name) => name === wanted || name.startsWith(`${wanted}:`))
+  if (has) {
+    line(tick, `Model ${wanted} is installed.`)
+  } else {
+    line(warn, `Model ${wanted} is not installed.`)
+    line(info, `Run: ollama pull ${wanted}`)
+    if (listed.length) line(info, `Already here: ${listed.join(', ')}`)
+  }
+}
+
+// --- Hardware, in one line ----------------------------------------------
+// A 4B model at Q4 needs a little over 3 GB. Saying so here saves the user
+// concluding "it is broken" when the model is simply spilling onto the CPU.
+const gb = totalmem() / 1024 ** 3
+if (gb < 8) {
+  line(warn, `Only ${gb.toFixed(1)} GB of RAM — a 4B model will run, but slowly. Try qwen3.5:2b or llama3.2:3b.`)
+} else {
+  line(tick, `${gb.toFixed(1)} GB of RAM.`)
+}
+
+// --- ElevenLabs key (optional) ------------------------------------------
+if (process.env.ELEVENLABS_API_KEY?.trim()) {
+  line(tick, 'Premium voice available — ELEVENLABS_API_KEY is set.')
+} else {
+  line(info, 'No ElevenLabs key — JARVIS will use browser speech (that is completely fine).')
+  line(info, '  Optional: add ELEVENLABS_API_KEY for a better voice and Scribe transcription.')
+}
+
+// --- How to run ---------------------------------------------------------
+console.log('')
+console.log('To run JARVIS, open two terminals:')
+console.log('  1)  npm run bridge      # the brain (Ollama over loopback)')
+console.log('  2)  npm run dev         # the face (open http://localhost:5173 in Chrome)')
+console.log('')
+console.log('Or run both with `npm start`.')
+console.log('Then click INITIALISE and say "Hey Jarvis".')
+console.log('')
+console.log('JARVIS is read-only by design: it can look things up and drive its own')
+console.log('interface, but it cannot write files, run a shell or send anything.')
+console.log('')
+
+process.exit(0)

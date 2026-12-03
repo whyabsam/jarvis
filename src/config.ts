@@ -49,10 +49,10 @@ function flag(name: string, raw: unknown, fallback: boolean): boolean {
 /**
  * Which brain to use.
  *
- *   'bridge' — run `npm run bridge` alongside the app. Authenticates off your
- *              existing Claude Code login (no API key), and every MCP server in
- *              your Claude Code config is available to JARVIS, including local
- *              ones like higgsfield, elevenlabs, android and playwright.
+ *   'bridge' — run `npm run bridge` alongside the app. Talks to Ollama on
+ *              loopback: no account, no API key, and JARVIS can drive the HUD,
+ *              read the workspace and search the web through the bridge's
+ *              read-only tools.
  *
  *   'direct' — the browser calls the Claude API itself. Nothing to run and it
  *              deploys as a static site, but it needs VITE_ANTHROPIC_API_KEY in

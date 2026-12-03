@@ -11,9 +11,9 @@ export type { ConnectionState } from './bridge'
  * Picks the brain. Both backends answer a question and stream text and tool
  * events back; they differ in where they run and what they can reach.
  *
- *   bridge — a local Node process running the Claude Agent SDK. Uses your
- *            existing Claude Code login, so no API key, and every MCP server
- *            you have configured is available, including local stdio ones.
+ *   bridge — a local Node process running the Ollama brain. No account and no
+ *            API key: the model runs on this machine, and the bridge gives it
+ *            the HUD, the workspace and the web.
  *
  *   direct — the browser calls the Claude API itself. No process to run and it
  *            deploys as a static site, but it needs an API key in the bundle
@@ -58,8 +58,8 @@ export function watchBlades(fn: (blade: Blade) => void): void {
 
 /**
  * Redressing the interface — theme, reactor, orbiting objects, effects — is a
- * bridge capability, like panels. The `ui_*` tools live in an in-process MCP
- * server inside the bridge and push straight down the open socket, mid-turn.
+ * bridge capability, like panels. The `ui_*` tools live in the bridge's own
+ * tool registry and push straight down the open socket, mid-turn.
  * The direct path has no such channel: the browser talks to the Messages API
  * over one-shot HTTPS requests and gets back an answer, with nowhere for a
  * server to volunteer anything. On that backend this watcher simply never

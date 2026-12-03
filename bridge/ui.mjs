@@ -334,18 +334,8 @@ const GOLDEN_ANGLE = 137.507764
 /**
  * @param {(op: string, args: object) => void} emit - pushes one ui message
  */
-export function uiServer(emit) {
-  return createSdkMcpServer({
-    name: 'jarvis_ui',
-    version: '1.0.0',
-    instructions:
-      'JARVIS\'s control of his own interface — colour, reactor, orbiting ' +
-      'images, chrome, effects. Change it when the change carries meaning, ' +
-      'and put it back afterwards with ui_reset.',
-    // Same reasoning as the display server: behind tool search it would never
-    // occur to the model that the interface is something it can touch.
-    alwaysLoad: true,
-    tools: [
+export function uiTools(emit) {
+  return [
       tool('ui_theme', THEME_DESCRIPTION, themeSchema, async (args) => {
         const patch = {}
         put(patch, 'accent', toColour(args.accent))
@@ -489,6 +479,24 @@ export function uiServer(emit) {
         emit('reset', {})
         return ok('Interface restored.')
       }),
-    ],
+  ]
+}
+
+/**
+ * The same tools wrapped as an SDK MCP server, for the Claude brain. The Ollama
+ * brain consumes `uiTools` directly — one definition, two transports.
+ */
+export function uiServer(emit) {
+  return createSdkMcpServer({
+    name: 'jarvis_ui',
+    version: '1.0.0',
+    instructions:
+      'JARVIS\'s control of his own interface — colour, reactor, orbiting ' +
+      'images, chrome, effects. Change it when the change carries meaning, ' +
+      'and put it back afterwards with ui_reset.',
+    // Same reasoning as the display server: behind tool search it would never
+    // occur to the model that the interface is something it can touch.
+    alwaysLoad: true,
+    tools: uiTools(emit),
   })
 }
