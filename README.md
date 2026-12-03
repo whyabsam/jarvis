@@ -240,7 +240,7 @@ Set `ELEVENLABS_API_KEY` in the shell that runs the bridge. `/health` starts rep
 
 ## Tests
 
-`npm test` runs the bridge's tests with Node's built-in runner. They cover the network binding, the tool policy, the file confinement, the WSL browser relay, and the Ollama brain itself — the tool loop, frame tagging, barge-in and the unreachable-model path are tested against a fake `/api/chat` on loopback, so no model is needed. None of the tests opens a real agent session.
+`npm test` runs the bridge's tests with Node's built-in runner. They cover the network binding, the file confinement, the web guards, and the Ollama brain itself - the tool loop, frame tagging, barge-in and the unreachable-model path are tested against a fake `/api/chat` on loopback, so no model is needed. None of the tests opens a real agent session.
 
 ---
 
@@ -261,7 +261,7 @@ The bridge's defences live in `bridge/server.mjs`, `bridge/ollama.mjs` and `brid
 
 - `bridge/ollama.mjs` is new: the brain, the NDJSON client, the tool loop and the local tool registry.
 - `bridge/server.mjs` no longer imports the Claude Agent SDK, MCP discovery, the Chrome relay or the camera. The HTTP surface (health, speech, transcription, file/media/page proxies) and the persona prompt are unchanged.
-- `bridge/ui.mjs` and `bridge/panels.mjs` now export their tool definitions (`uiTools`, `displayTools`) so the same schemas feed both the old SDK wrapper and the Ollama registry. The Claude wrappers remain for reference.
+- `bridge/ui.mjs` and `bridge/panels.mjs` export plain tool definitions (`uiTools`, `displayTools`) with a local `tool()` helper, so the Ollama registry reads the same schemas the interface uses. The old SDK MCP wrappers are gone, along with `bridge/chrome.mjs`, `bridge/vision.mjs` and the `@anthropic-ai/claude-agent-sdk` dependency.
 - The browser-direct Anthropic path is gone: `src/lib/anthropic.ts`, `VITE_BACKEND`, `VITE_ANTHROPIC_API_KEY`, the `VITE_*_MCP_URL`/token block and the `@anthropic-ai/sdk` dependency were removed. The bridge is the only brain, so there is no second code path to keep working.
 - `test/mcp-allowlist.test.mjs` is gone with the MCP feature; `test/ollama.test.mjs` replaces it.
 - `scripts/setup.mjs` checks Ollama and the model instead of the `claude` CLI.

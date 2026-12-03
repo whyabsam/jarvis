@@ -1,5 +1,13 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+
+/** A tool definition: name, prose, zod shape, handler. The Ollama registry in
+ *  ollama.mjs reads exactly these four fields. */
+const tool = (name, description, inputSchema, handler) => ({
+  name,
+  description,
+  inputSchema,
+  handler,
+})
 
 /**
  * The `ui_*` tools — JARVIS's control of his own face.
@@ -480,23 +488,4 @@ export function uiTools(emit) {
         return ok('Interface restored.')
       }),
   ]
-}
-
-/**
- * The same tools wrapped as an SDK MCP server, for the Claude brain. The Ollama
- * brain consumes `uiTools` directly — one definition, two transports.
- */
-export function uiServer(emit) {
-  return createSdkMcpServer({
-    name: 'jarvis_ui',
-    version: '1.0.0',
-    instructions:
-      'JARVIS\'s control of his own interface — colour, reactor, orbiting ' +
-      'images, chrome, effects. Change it when the change carries meaning, ' +
-      'and put it back afterwards with ui_reset.',
-    // Same reasoning as the display server: behind tool search it would never
-    // occur to the model that the interface is something it can touch.
-    alwaysLoad: true,
-    tools: uiTools(emit),
-  })
 }

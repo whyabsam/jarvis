@@ -1,6 +1,14 @@
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { probeUrl } from './page.mjs'
+
+/** A tool definition: name, prose, zod shape, handler. The Ollama registry in
+ *  ollama.mjs reads exactly these four fields. */
+const tool = (name, description, inputSchema, handler) => ({
+  name,
+  description,
+  inputSchema,
+  handler,
+})
 
 /**
  * The `display` tool — JARVIS's screen.
@@ -433,24 +441,6 @@ export function displayTools(emit, emitBlade, { camera = true } = {}) {
         },
       ),
   ]
-}
-
-/**
- * The same tools wrapped as an SDK MCP server, for the Claude brain. The Ollama
- * brain consumes `displayTools` directly.
- */
-export function displayServer(emit, emitBlade, opts = {}) {
-  return createSdkMcpServer({
-    name: 'jarvis',
-    version: '1.0.0',
-    instructions:
-      'The JARVIS heads-up display. Use `display` to put content on screen ' +
-      'alongside what you say.',
-    // Never defer this behind tool search — if the model has to go looking for
-    // it, it won't occur to it to show anything.
-    alwaysLoad: true,
-    tools: displayTools(emit, emitBlade, opts),
-  })
 }
 
 const refuse = (text) => ({ isError: true, content: [{ type: 'text', text }] })
