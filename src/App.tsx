@@ -303,6 +303,18 @@ export default function App() {
     store.getState().setError(message)
   }
 
+  /**
+   * A typed turn. Treated exactly like a spoken one: stop whatever is playing,
+   * clear the last error, then run the same `respond` the voice loop uses.
+   */
+  const submitTyped = (text: string) => {
+    const phase = store.getState().phase
+    if (phase === 'offline' || phase === 'boot') return
+    onSpeechStart()
+    store.getState().setError(null)
+    void respond(text)
+  }
+
   // -- power on -------------------------------------------------------------
 
   const powerOn = async () => {
@@ -681,7 +693,7 @@ export default function App() {
   return (
     <>
       <Scene />
-      <Hud />
+      <Hud onSubmit={submitTyped} />
       <Boot />
       <Diagnostics />
       <Ignition onStart={() => void powerOn()} />

@@ -311,7 +311,7 @@ body::after {
 .error {
   position: absolute;
   left: 50%;
-  bottom: 52px;
+  bottom: 110px;
   transform: translateX(-50%);
   color: #ff6b6b;
   font-size: 10px;
@@ -323,13 +323,76 @@ body::after {
 
 .hud-bottom {
   position: absolute;
-  bottom: 44px;
+  bottom: 60px;
   left: 0;
   right: 0;
   text-align: center;
   font-size: 9px;
   opacity: 0.38;
   letter-spacing: 0.2em;
+}
+
+/* Typing area. Sits at the very bottom, below the transcript, caption and
+   error, so a typed turn reads in the same place as a spoken one. */
+
+.prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: min(560px, 70vw);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.prompt:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.prompt-caret {
+  color: var(--accent);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.prompt-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: #eaf9ff;
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  caret-color: var(--accent);
+}
+
+.prompt-input::placeholder {
+  color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.prompt-input:disabled {
+  opacity: 0.45;
+}
+
+.prompt-hint {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8px;
+  letter-spacing: 0.18em;
+  color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 kbd {
@@ -1012,6 +1075,7 @@ kbd {
   .rail-left { left: 30px; }
   .rail-right { right: 30px; }
   .log { width: 84vw; }
+  .prompt { width: 84vw; }
 }
 
 /* ---------------------------------------------------------------------------
