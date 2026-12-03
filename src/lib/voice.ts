@@ -617,6 +617,10 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   let lastWake = 0
   let lastAlive = Date.now()
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
+  /** Consecutive `network` errors. A recogniser that cannot reach its service
+   *  fails instantly, forever; restarting it just floods the console and looks
+   *  like a working app that hears nothing. */
+  let netErrors = 0
 
   /** Same assembly rules as the premium path — a pause is not a full stop. */
   const assemble = makeAssembler({
@@ -684,6 +688,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   }
 
   const onResult = (e: any) => {
+    netErrors = 0
     touch()
     const mode = h.mode()
     diag.mode = mode
@@ -770,6 +775,22 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     rec.onresult = onResult
     rec.onerror = (ev: any) => {
       diag.lastError = String(ev.error ?? '')
+      if (ev.error === 'network') {
+        // Brave (and any build that blocks the speech backend) reports every
+        // session as a network failure. Three in a row is not a blip.
+        if (++netErrors >= 3) {
+          stopped = true
+          diag.running = false
+          const brave = Boolean((navigator as any).brave)
+          h.onError(
+            brave
+              ? 'Brave blocks speech recognition. Open this page in Chrome or Edge to talk to JARVIS.'
+              : 'Speech recognition cannot reach its service. Check your connection, or use Chrome or Edge.',
+          )
+        }
+        return
+      }
+      netErrors = 0
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         stopped = true
         diag.running = false

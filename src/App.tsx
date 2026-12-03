@@ -299,6 +299,7 @@ export default function App() {
   }
 
   const onVoiceError = (message: string) => {
+    console.error('[jarvis] voice error:', message)
     store.getState().setError(message)
   }
 
