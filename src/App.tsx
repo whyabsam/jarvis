@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { Component, useEffect, useRef, type ReactNode } from 'react'
 import { Scene } from './scene/Scene'
 import { Hud } from './ui/Hud'
 import { Boot } from './ui/Boot'
@@ -65,6 +65,32 @@ const NAME = '(?:jarvis|jarvys|jervis|travis|jarviss|java\'s|jarv)'
 const BARE_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}[\\s,.!?]*$`, 'i')
 /** A leading vocative on a real command: "Jarvis, what's the weather". */
 const LEADING_NAME = new RegExp(`^(?:hey|hi|ok|okay|yo)?\\s*${NAME}\\b[\\s,.:!?-]*`, 'i')
+
+/**
+ * Keeps the interface alive when the reactor cannot render.
+ *
+ * `<Canvas>` throws during render when WebGL is unavailable or the GPU process
+ * has just died. With no boundary above it that throw unmounts the whole tree —
+ * HUD, typing field and all — and the page goes black even though the bridge is
+ * healthy and still answering. The reactor is decoration; losing it must not
+ * cost the user the interface. The error is still logged, so a real fault does
+ * not vanish silently.
+ */
+class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('[jarvis] the reactor failed to render; keeping the interface up', error)
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
 
 export default function App() {
   const store = useStore
@@ -716,7 +742,9 @@ export default function App() {
 
   return (
     <>
-      <Scene />
+      <SceneBoundary>
+        <Scene />
+      </SceneBoundary>
       <Hud onSubmit={submitTyped} />
       <Boot />
       <Diagnostics />
