@@ -1663,8 +1663,8 @@ kbd {
 .bl-compact { width: min(90vw, 440px);  height: min(58vh, 380px) }
 .bl-tall    { width: min(92vw, 560px);  height: min(82vh, 900px) }
 .bl-wide    { width: min(88vw, 1080px); height: min(72vh, 720px) }
-.bl-full    { width: 92vw;              height: 88vh }
-.bl-expanded { width: 94vw; height: 92vh }
+.bl-full    { width: 92vw;              height: 82vh }
+.bl-expanded { width: 94vw; height: 86vh }
 
 .bl-head {
   flex: 0 0 auto;
@@ -1766,7 +1766,9 @@ kbd {
 
 .bl-hint {
   position: absolute;
-  bottom: 3.2vh;
+  /* Clear of the typing field at the bottom of the HUD, which owns the
+     14–48px band. */
+  bottom: 58px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;

@@ -151,7 +151,11 @@ function scheduleReconnect() {
   attempt += 1
   clearTimeout(reconnectTimer)
   reconnectTimer = window.setTimeout(() => {
-    void connect().catch(() => {})
+    // A failed redial must schedule the next rung of the ladder. The socket
+    // was never assigned (`socket` only moves on open), so its `onclose` cannot
+    // reschedule — without this the ladder stopped after one attempt and the
+    // HUD's "reconnecting" was a lie.
+    void connect().catch(() => scheduleReconnect())
   }, delay)
 }
 
@@ -217,10 +221,25 @@ function connect(): Promise<WebSocket> {
   if (socket?.readyState === WebSocket.OPEN) return Promise.resolve(socket)
   if (connecting) return connecting
 
+  /**
+   * Construct before touching `connecting`.
+   *
+   * `new WebSocket` can throw synchronously — a malformed URL, or `ws://` on an
+   * `https://` page. If that throw happened inside the promise executor, the
+   * rejected promise would be assigned to `connecting` and then handed to every
+   * later caller, bricking the client until a page reload. Returning the
+   * rejection here leaves `connecting` null, so the next attempt can retry.
+   */
+  let ws: WebSocket
+  try {
+    ws = new WebSocket(BRIDGE_WS_URL)
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+  }
+
   firstReady = deferred()
 
   connecting = new Promise<WebSocket>((resolve, reject) => {
-    const ws = new WebSocket(BRIDGE_WS_URL)
     let settled = false
 
     /**

@@ -97,6 +97,11 @@ export default function App() {
   const goDormant = () => {
     clearIdle()
     silence()
+    // Abandon any turn still running on the bridge. Bumping the counter hides
+    // its answer, but without this the model keeps generating for up to two
+    // minutes and can still push panels, blades and UI ops after he has stood
+    // down.
+    interrupt()
     turn.current++
     const s = store.getState()
     s.setCaption('')
@@ -124,6 +129,9 @@ export default function App() {
     const stale = () => mine !== turn.current
 
     clearIdle()
+    // A greeting may still be playing from onWake(); the answer replaces it
+    // rather than queuing behind it on the shared speech engine.
+    silence()
     const s = store.getState()
     // Last turn's panels and blades go now, before the new answer starts
     // putting its own up. Anything the model marked sticky survives.
@@ -185,6 +193,11 @@ export default function App() {
       sfx.play('done')
     } catch (err) {
       if (stale()) return
+      // The answer failed part-way. Stop anything already queued on the
+      // speaker: `finally` nulls `speaker.current`, and once that reference is
+      // gone nothing can cancel the pump, so the tail of the answer would keep
+      // talking over the error and over the next turn.
+      spk.cancel()
       console.error(err)
       sfx.play('error')
       store
@@ -273,6 +286,11 @@ export default function App() {
       music.duck(false)
     }
     store.getState().setPhase('listening')
+    // onSpeechStart is the one transition into 'listening' that does not go
+    // through listen(), so it has to arm the standby timer itself. Without this
+    // a cough or a stray word that never produces a finished utterance leaves
+    // the mic hot and the HUD stuck on LISTENING for ever.
+    idleTimer.current = setTimeout(goDormant, AWAIT_SPEECH_MS)
   }
 
   const onUtterance = (text: string) => {
@@ -296,6 +314,12 @@ export default function App() {
 
   const onPartial = (text: string) => {
     store.getState().setCaption(text)
+    // Speech is still arriving. Push the standby timer out so a long sentence
+    // is not cut off by the window onSpeechStart armed.
+    if (idleTimer.current && store.getState().phase === 'listening') {
+      clearTimeout(idleTimer.current)
+      idleTimer.current = setTimeout(goDormant, AWAIT_SPEECH_MS)
+    }
   }
 
   const onVoiceError = (message: string) => {

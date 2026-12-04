@@ -305,6 +305,18 @@ function Card({
   ) => {
     e.preventDefault()
     e.stopPropagation()
+    // Capture the pointer on the element under the press. Without it, dragging
+    // over the article's <iframe> delivers pointermove to the frame and the
+    // parent never sees it: the blade freezes, and releasing inside the frame
+    // leaves these window listeners armed so the next mouse move drags it
+    // again. `currentTarget` is nulled once this handler returns, so take it now.
+    const target = e.currentTarget as HTMLElement
+    const pointerId = e.pointerId
+    try {
+      target.setPointerCapture(pointerId)
+    } catch {
+      /* capture is best-effort; the listeners below still work when it fails */
+    }
     const sx = e.clientX
     const sy = e.clientY
     let baseX = sx
@@ -340,6 +352,11 @@ function Card({
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', done)
       window.removeEventListener('pointercancel', done)
+      try {
+        target.releasePointerCapture(pointerId)
+      } catch {
+        /* already released */
+      }
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', done)

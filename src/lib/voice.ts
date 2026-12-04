@@ -78,7 +78,7 @@ const WAKE_DEBOUNCE = 1500
  * indication why. Better a rare false wake than a name that does not answer.
  */
 const WAKE =
-  /\b(?:hey|hi|ok|okay|yo)?\s*(?:jarvis|jarvys|jervis|jarvis's|travis|jarviss|java's|jarv)\b(?!'s)/i
+  /\b(?:hey|hi|ok|okay|yo)?\s*(?:jarvis|jarvys|jervis|travis|jarviss|java's|jarv)\b(?!'s)/i
 
 /** Everything after the wake phrase, which is usually the actual command. */
 function afterWake(text: string): string {
@@ -222,9 +222,13 @@ function makeAssembler(h: {
       clear()
 
       // Already talking again. Decide nothing now — the next transcript is
-      // part of this same sentence and will bring more of it.
+      // part of this same sentence and will bring more of it. The ceiling is
+      // measured from when the thought began, not from this feed, or continuous
+      // speech would push it out for ever.
       if (active) {
-        timer = setTimeout(fire, MAX_HOLD_MS)
+        const remaining = Math.max(0, MAX_HOLD_MS - (Date.now() - firstAt))
+        if (remaining === 0) fire()
+        else timer = setTimeout(fire, remaining)
         return
       }
 
@@ -270,6 +274,17 @@ const OVERRIDE =
   /\b(stop|wait|jarvis|cancel|enough|quiet|hold on|shut up|never ?mind|forget it|no)\b/i
 
 /**
+ * Override words that also exempt a transcript from echo filtering.
+ *
+ * "no" is deliberately absent: it is the single most likely word in an answer
+ * to be misheard as a user "no", so a bare "no" must still be compared against
+ * what he is currently saying before it is believed. It stays in OVERRIDE, so a
+ * genuine "no" over silence still cuts straight through.
+ */
+const ECHO_EXEMPT =
+  /\b(stop|wait|jarvis|cancel|enough|quiet|hold on|shut up|never ?mind|forget it)\b/i
+
+/**
  * Words too common to be evidence of anything.
  *
  * This set is the difference between a usable filter and an infuriating one.
@@ -296,7 +311,7 @@ const STOP = new Set(
  */
 function isEcho(heard: string, spoken: string): boolean {
   if (!spoken) return false
-  if (OVERRIDE.test(heard)) return false
+  if (ECHO_EXEMPT.test(heard)) return false
 
   const all = norm(heard).split(' ').filter(Boolean)
   if (!all.length) return true
@@ -712,10 +727,18 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
 
     if (mode === 'wake') {
       settled += fresh
-      if (WAKE.test(heard) && Date.now() - lastWake > WAKE_DEBOUNCE) {
+      // Act only on a final result. Waking on an interim partial and then again
+      // on the final result for the same utterance asked the same question
+      // twice — the wake used the partial's trailing text, then the final
+      // re-accumulated the whole sentence and asked it again, and the second
+      // turn barged in on the first. Waiting for the final costs a short pause
+      // after his name, which is how people say it anyway.
+      const last = e.results[e.results.length - 1]
+      const final = Boolean(last && last.isFinal)
+      if (final && WAKE.test(settled) && Date.now() - lastWake > WAKE_DEBOUNCE) {
         lastWake = Date.now()
         diag.wakes++
-        const trailing = afterWake(heard)
+        const trailing = afterWake(settled)
         reset()
         h.onWake(trailing)
       } else if (settled.length > 400) {
@@ -760,27 +783,41 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
     bumpSilence()
   }
 
+  let health: ReturnType<typeof setInterval> | null = null
+
   const spin = () => {
     if (stopped || running) return
-    rec = new Ctor()
-    rec.continuous = true
-    rec.interimResults = true
-    rec.lang = 'en-GB'
-    rec.onstart = () => {
+    // Capture this engine locally. The heartbeat can tear one down and start a
+    // fresh one before the old engine's `onend` fires; without this guard the
+    // stale `onend` nulls `rec` and clears `running`, orphaning the live engine
+    // and letting a second one start — two streams, double turns.
+    const r: any = new Ctor()
+    rec = r
+    r.continuous = true
+    r.interimResults = true
+    r.lang = 'en-GB'
+    r.onstart = () => {
+      if (rec !== r) return
       running = true
       diag.running = true
       diag.sessions++
       touch()
     }
-    rec.onresult = onResult
-    rec.onerror = (ev: any) => {
+    r.onresult = (e: any) => {
+      if (rec !== r) return
+      onResult(e)
+    }
+    r.onerror = (ev: any) => {
+      if (rec !== r) return
       diag.lastError = String(ev.error ?? '')
       if (ev.error === 'network') {
         // Brave (and any build that blocks the speech backend) reports every
         // session as a network failure. Three in a row is not a blip.
         if (++netErrors >= 3) {
           stopped = true
+          running = false
           diag.running = false
+          if (health) clearInterval(health)
           const brave = Boolean((navigator as any).brave)
           h.onError(
             brave
@@ -793,11 +830,16 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       netErrors = 0
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         stopped = true
+        running = false
         diag.running = false
+        if (health) clearInterval(health)
         h.onError('Microphone access was refused — voice input is unavailable.')
       }
     }
-    rec.onend = () => {
+    r.onend = () => {
+      // A torn-down engine: the heartbeat already nulled `rec` and started a
+      // replacement. Leave the new one alone.
+      if (rec !== r) return
       running = false
       diag.running = false
       touch()
@@ -805,9 +847,12 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
       if (!stopped) setTimeout(spin, 80)
     }
     try {
-      rec.start()
+      r.start()
     } catch {
-      running = false
+      if (rec === r) {
+        running = false
+        rec = null
+      }
       setTimeout(spin, 250)
     }
   }
@@ -816,7 +861,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
 
   // The heartbeat. If nothing has been heard from the engine for a while it has
   // gone quiet on us — tear it down and build a fresh one.
-  const health = setInterval(() => {
+  health = setInterval(() => {
     if (stopped) return
     const idle = Date.now() - lastAlive
     diag.idleMs = idle
@@ -837,7 +882,7 @@ function startBrowserVoice(h: VoiceHandlers): Voice {
   return {
     stop: () => {
       stopped = true
-      clearInterval(health)
+      if (health) clearInterval(health)
       clearSilence()
       assemble.cancel()
       diag.running = false

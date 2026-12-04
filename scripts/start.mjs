@@ -60,6 +60,13 @@ function run(name, command, args, colour, env) {
   })
   child.stdout.on('data', (d) => process.stdout.write(label(d) + '\n'))
   child.stderr.on('data', (d) => process.stderr.write(label(d) + '\n'))
+  // A spawn failure emits 'error' and nothing else. Without a handler Node
+  // throws it as unhandled and exits before shutdown(), leaving the already
+  // started sibling running.
+  child.on('error', (err) => {
+    console.error(`\x1b[${colour}m${name}\x1b[0m failed to start: ${err.message}`)
+    shutdown(1)
+  })
   child.on('exit', (code) => {
     // If either half dies the other is useless, so take the whole thing down
     // rather than leave a half-running app that looks alive but cannot answer.
@@ -102,7 +109,11 @@ process.on('SIGTERM', () => shutdown(0))
 const port = process.env.PORT
 const bridgeEnv = {}
 if (port) {
-  bridgeEnv.JARVIS_ALLOWED_ORIGINS = `http://localhost:${port},http://127.0.0.1:${port}`
+  const base = `http://localhost:${port},http://127.0.0.1:${port}`
+  // Merge rather than replace: a user who already listed a LAN origin should
+  // not lose it just because they also set PORT.
+  const existing = (process.env.JARVIS_ALLOWED_ORIGINS ?? '').trim()
+  bridgeEnv.JARVIS_ALLOWED_ORIGINS = existing ? `${existing},${base}` : base
   console.log(`  serving the face on port ${port}; the bridge will accept it.\n`)
 }
 

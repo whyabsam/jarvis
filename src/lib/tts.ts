@@ -502,6 +502,7 @@ export function createSpeaker(): Speaker {
 
       let done = false
       let started = false
+      let rescuing = false
       let watchdog: ReturnType<typeof setTimeout> | null = null
       let keepalive: ReturnType<typeof setInterval> | null = null
 
@@ -521,6 +522,7 @@ export function createSpeaker(): Speaker {
 
       u.onstart = () => {
         started = true
+        rescuing = false
         diag.started++
         diag.lastError = ''
         if (watchdog) clearTimeout(watchdog)
@@ -539,8 +541,13 @@ export function createSpeaker(): Speaker {
       // code — so an unlogged onerror turns a broken voice into an unexplained
       // quiet app, which is exactly the bug that took three attempts to find.
       u.onerror = (e) => {
+        if (done) return
         const code = String((e as SpeechSynthesisErrorEvent).error ?? 'unknown')
         diag.lastError = code
+        // The watchdog's own cancel reports 'canceled' and would otherwise
+        // settle this utterance as failed while the re-speak is still queued,
+        // latching the native engine off and starting a cloud rescue over it.
+        if (rescuing && code === 'canceled') return
         // 'interrupted' and 'canceled' are us, cancelling deliberately on a
         // barge-in. Everything else means the engine could not speak.
         if (code !== 'interrupted' && code !== 'canceled') {
@@ -557,6 +564,7 @@ export function createSpeaker(): Speaker {
       watchdog = setTimeout(() => {
         if (done || started) return
         console.warn('[jarvis] speech did not start — un-wedging the engine')
+        rescuing = true
         speechSynthesis.cancel()
         speechSynthesis.resume()
         try {
@@ -744,6 +752,10 @@ async function fetchCloudAudio(text: string): Promise<string | null> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text }),
+      // Without a deadline a stalled bridge leaves this promise pending, which
+      // blocks the whole sentence pump and hangs `end()` — the turn stays in
+      // 'speaking' for ever. Fifteen seconds is well past a normal synthesis.
+      signal: AbortSignal.timeout(15_000),
     })
     if (res.ok) return URL.createObjectURL(await res.blob())
   } catch {

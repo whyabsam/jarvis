@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useStore } from '../store'
 
 /**
@@ -15,12 +15,21 @@ import { useStore } from '../store'
  */
 export function Prompt({ onSubmit }: { onSubmit: (text: string) => void }) {
   const [text, setText] = useState('')
+  const composing = useRef(false)
   const phase = useStore((s) => s.phase)
   const ready = phase !== 'offline' && phase !== 'boot'
 
   const submit = () => {
+    // Enter to confirm a CJK/IME candidate must not send the half-composed
+    // string as a turn.
+    if (composing.current) return
     const said = text.trim()
-    if (!said || !ready) return
+    if (!said) return
+    // Re-read the phase rather than trusting the render: if it flipped to
+    // offline/boot in between, clearing the field would lose the text with no
+    // turn to show for it.
+    const now = useStore.getState().phase
+    if (now === 'offline' || now === 'boot') return
     setText('')
     onSubmit(said)
   }
@@ -30,6 +39,7 @@ export function Prompt({ onSubmit }: { onSubmit: (text: string) => void }) {
       className="prompt"
       onSubmit={(e) => {
         e.preventDefault()
+        if ((e.nativeEvent as unknown as InputEvent)?.isComposing) return
         submit()
       }}
     >
@@ -40,6 +50,12 @@ export function Prompt({ onSubmit }: { onSubmit: (text: string) => void }) {
         className="prompt-input"
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onCompositionStart={() => {
+          composing.current = true
+        }}
+        onCompositionEnd={() => {
+          composing.current = false
+        }}
         // Escape hands the keyboard back to the shortcut layer without
         // closing the field, so the next keypress is G, V or Space again.
         onKeyDown={(e) => {

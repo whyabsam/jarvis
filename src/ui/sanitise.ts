@@ -21,6 +21,25 @@ import { BRIDGE_HTTP_URL } from '../config'
 const DISK_PATH =
   /^\/(Users|home|root|Volumes|Applications|System|Library|private|tmp|var|opt|mnt|media|srv|data)\//
 
+/** Windows drive roots: `C:\…`, `C:/…`, or `/C:/…` left behind by `file:///`. */
+const WIN_PATH = /^\/?[A-Za-z]:[\\/]/
+
+/**
+ * A raw src resolved to a real path on disk, or null when it is not one.
+ *
+ * Windows matters here as much as Unix: `file:///C:/Users/…` strips to
+ * `/C:/Users/…`, which the Unix prefix list does not recognise, and a bare
+ * `C:\Users\…` is not a URL at all. Both are real screenshots on this machine
+ * and both used to render as a blank rectangle.
+ */
+function diskPath(raw: string): string | null {
+  let path = raw.replace(/^file:\/\//, '')
+  if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1)
+  if (WIN_PATH.test(path)) return path.replace(/\\/g, '/')
+  if (DISK_PATH.test(path)) return path
+  return null
+}
+
 /**
  * Every media URL is rewritten to point at the bridge. Two destinations, for
  * different reasons.
@@ -45,16 +64,28 @@ function rewriteSrc(el: Element, attr: 'src' | 'poster', route: 'img' | 'media')
   const raw = el.getAttribute(attr) ?? ''
   if (!raw) return
 
-  const path = raw.replace(/^file:\/\//, '')
-  if (DISK_PATH.test(path)) {
-    el.setAttribute(attr, `${BRIDGE_HTTP_URL}/file?path=${encodeURIComponent(path)}`)
+  const disk = diskPath(raw)
+  if (disk) {
+    el.setAttribute(attr, `${BRIDGE_HTTP_URL}/file?path=${encodeURIComponent(disk)}`)
     return
   }
 
-  if (!/^https?:\/\//i.test(raw)) return
+  const trimmed = raw.trim()
+  // Protocol-relative (`//host/x`) is remote, not app-relative. Make it
+  // absolute so the proxy fetches it instead of the page resolving it against
+  // localhost and attempting a direct request.
+  if (/^\/\//.test(trimmed)) {
+    el.setAttribute(
+      attr,
+      `${BRIDGE_HTTP_URL}/${route}?url=${encodeURIComponent(`https:${trimmed}`)}`,
+    )
+    return
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) return
   // Already ours. Proxying the proxy would ask the bridge to fetch itself.
-  if (raw.startsWith(`${BRIDGE_HTTP_URL}/`)) return
-  el.setAttribute(attr, `${BRIDGE_HTTP_URL}/${route}?url=${encodeURIComponent(raw)}`)
+  if (trimmed.startsWith(`${BRIDGE_HTTP_URL}/`)) return
+  el.setAttribute(attr, `${BRIDGE_HTTP_URL}/${route}?url=${encodeURIComponent(trimmed)}`)
 }
 
 function rewriteMedia(root: Element) {
@@ -125,6 +156,10 @@ function rewriteEmbeds(root: Element) {
     // embed is upgraded instead of dropped.
     embed.protocol = 'https:'
     frame.setAttribute('src', embed.toString())
+    // An allowed embed is still a third-party document. Sandbox it to the same
+    // feature set the blade's own embed branch uses; without this a markup
+    // blade's iframe runs unsandboxed.
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation')
   })
 }
 
@@ -255,7 +290,7 @@ export function sanitisePanelHtml(html: string): string {
       // allowlisted embed. Supplying ALLOWED_TAGS/ALLOWED_ATTR replaces
       // DOMPurify's defaults wholesale, so there is deliberately no FORBID_*
       // list here — one would read as defence in depth while doing nothing.
-      ALLOWED_URI_REGEXP: /^(?:data:(?:image|video|audio)\/|file:\/\/|https?:\/\/|\/)/i,
+      ALLOWED_URI_REGEXP: /^(?:data:(?:image|video|audio)\/|file:\/\/|https?:\/\/|[A-Za-z]:[\\/]|\/)/i,
     }),
     'text/html',
   )

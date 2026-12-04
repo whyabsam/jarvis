@@ -23,14 +23,21 @@ console.log('------------------------------------------------------------')
 
 // --- Node version --------------------------------------------------------
 try {
-  const major = Number(process.versions.node.split('.')[0])
-  if (Number.isFinite(major) && major >= 20) {
-    line(tick, `Node.js ${process.versions.node} (20+ required).`)
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  // Vite 8 requires ^20.19.0 || >=22.12.0. Checking only "major >= 20" passed
+  // Node 20.11 and 21.x, which then die inside Vite with its own version error.
+  const ok =
+    major >= 23 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19)
+  if (ok) {
+    line(tick, `Node.js ${process.versions.node} (20.19+ or 22.12+ required).`)
   } else {
-    line(warn, `Node.js ${process.versions.node} is below 20. Please upgrade — the bridge needs Node 20 or newer.`)
+    line(
+      warn,
+      `Node.js ${process.versions.node} is not supported. Install Node 20.19+ or 22.12+ — Vite needs it.`,
+    )
   }
 } catch {
-  line(warn, 'Could not read the Node.js version. JARVIS needs Node 20 or newer.')
+  line(warn, 'Could not read the Node.js version. JARVIS needs Node 20.19+ or 22.12+.')
 }
 
 // --- Ollama --------------------------------------------------------------

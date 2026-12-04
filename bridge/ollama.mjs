@@ -42,12 +42,28 @@ export const OLLAMA_HOST = (
 export const OLLAMA_MODEL =
   process.env.JARVIS_OLLAMA_MODEL?.trim() || 'qwen3.5:4b'
 
-const NUM_CTX = Number(process.env.JARVIS_OLLAMA_CTX ?? 8192) || 8192
-const NUM_PREDICT = Number(process.env.JARVIS_OLLAMA_TOKENS ?? 900) || 900
-const MAX_STEPS = Number(process.env.JARVIS_OLLAMA_STEPS ?? 8) || 8
+/**
+ * A bounded integer from the environment.
+ *
+ * `Number(x) || default` only guards NaN and 0, so `JARVIS_OLLAMA_STEPS=-1`
+ * silently skipped the whole model loop and `JARVIS_OLLAMA_TOKENS=-1` asked
+ * Ollama to generate until stopped. Anything out of range now falls back to
+ * the documented default instead of producing a brain that cannot answer.
+ */
+function envInt(name, fallback, min, max) {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return fallback
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= min && n <= max ? n : fallback
+}
+
+const NUM_CTX = envInt('JARVIS_OLLAMA_CTX', 8192, 2048, 131072)
+const NUM_PREDICT = envInt('JARVIS_OLLAMA_TOKENS', 900, 64, 8192)
+const MAX_STEPS = envInt('JARVIS_OLLAMA_STEPS', 8, 1, 32)
 const TOOL_TIMEOUT_MS = 20_000
 const TOOL_TEXT_CAP = 8_000
-const HISTORY_CHARS = Number(process.env.JARVIS_OLLAMA_HISTORY ?? 6000) || 6000
+const HISTORY_CHARS = envInt('JARVIS_OLLAMA_HISTORY', 6000, 1000, 200000)
+const CHAT_TIMEOUT_MS = 180_000
 const TOOL_DESC_CHARS = 420
 const PARAM_DESC_CHARS = 140
 const DEBUG = process.env.JARVIS_DEBUG === '1'
@@ -89,7 +105,10 @@ function shorten(text, cap) {
     cut.lastIndexOf('; '),
     cut.lastIndexOf(', '),
   )
-  return `${(stop > cap * 0.45 ? cut.slice(0, stop) : cut).trimEnd()}…`
+  if (stop > cap * 0.45) return `${cut.slice(0, stop).trimEnd()}…`
+  // No sentence break to cut on. Reserve one character for the ellipsis so the
+  // result never exceeds the cap — the schema test asserts on the exact limit.
+  return `${cut.slice(0, cap - 1).trimEnd()}…`
 }
 
 function compactSchema(node) {
@@ -202,10 +221,19 @@ function fileTools(workspace, roots) {
       handler: async (args) => {
         const dir = confine(args.path ?? '.')
         const pattern = String(args.pattern ?? '*').slice(0, 120) || '*'
+        // Node's glob honours `..` and absolute patterns and ignores `cwd`, so
+        // either one turns a read-only listing into an escape from the folder
+        // the model was confined to.
+        if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes('..')) {
+          throw new ToolError('that pattern must stay inside the folder')
+        }
         const found = []
         try {
           for await (const f of glob(pattern, { cwd: dir })) {
             if (String(f).includes('node_modules')) continue
+            // A symlink inside the folder can still point outside it; judge
+            // each result rather than trusting the pattern alone.
+            if (pathProblem(resolvePath(dir, String(f)), { cwd: workspace, roots })) continue
             found.push(String(f))
             if (found.length >= 200) break
           }
@@ -231,6 +259,14 @@ function fileTools(workspace, roots) {
         const dir = confine(args.path ?? '.')
         const source = String(args.pattern ?? '')
         if (!source || source.length > 200) throw new ToolError('that pattern is empty or too long')
+        // A quantified group whose body is itself quantified — (a+)+, (.*)*,
+        // (?:x+)* — is the classic catastrophic-backtracking shape. The match
+        // runs synchronously on every line of every file, so one bad pattern
+        // freezes the whole bridge (and barge-in with it) and the tool timeout
+        // cannot interrupt it.
+        if (/\((?:[^()]*[*+][^()]*)\)\s*[*+{]/.test(source)) {
+          throw new ToolError('that pattern is too expensive to run')
+        }
         let re
         try {
           re = new RegExp(source, 'i')
@@ -255,6 +291,10 @@ function fileTools(workspace, roots) {
               continue
             }
             if (!entry.isFile()) continue
+            // The same confinement and credential rules read_file applies.
+            // Without this, a search inside an allowed root returned the lines
+            // of .env, .npmrc and private keys that read_file refuses outright.
+            if (pathProblem(full, { cwd: workspace, roots })) continue
             scanned += 1
             const info = await stat(full).catch(() => null)
             if (!info || info.size > 512_000) continue
@@ -285,9 +325,10 @@ const ENTITIES = {
 }
 
 function decodeEntities(text) {
+  const cp = (n) => (n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : null)
   return String(text)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (m, n) => cp(Number(n)) ?? m)
+    .replace(/&#x([0-9a-f]+);/gi, (m, n) => cp(parseInt(n, 16)) ?? m)
     .replace(/&([a-z#0-9]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m)
 }
 
@@ -473,14 +514,25 @@ export function buildOllamaTools({
 
 /** Trim oldest exchanges until the prompt fits the context we asked for. */
 function trimHistory(history, budget = HISTORY_CHARS) {
-  let total = history.reduce((n, m) => n + JSON.stringify(m).length, 0)
+  const size = (m) => JSON.stringify(m).length
+  let total = history.reduce((n, m) => n + size(m), 0)
   while (total > budget) {
+    // Whole earlier turns first.
     const nextUser = history.findIndex((m, i) => i > 0 && m.role === 'user')
-    if (nextUser === -1) break
-    total -= history
-      .slice(0, nextUser)
-      .reduce((n, m) => n + JSON.stringify(m).length, 0)
-    history.splice(0, nextUser)
+    if (nextUser !== -1) {
+      total -= history.slice(0, nextUser).reduce((n, m) => n + size(m), 0)
+      history.splice(0, nextUser)
+      continue
+    }
+    // A single turn can exceed the budget on its own once tool results pile
+    // up. Drop the oldest assistant+tool group — never a lone tool message, so
+    // the tool_call/tool pairing stays valid — and keep the latest results.
+    const start = history.findIndex((m, i) => i > 0 && m.role === 'assistant')
+    if (start === -1) break
+    let end = start + 1
+    while (end < history.length && history[end].role === 'tool') end += 1
+    total -= history.slice(start, end).reduce((n, m) => n + size(m), 0)
+    history.splice(start, end - start)
   }
   return history
 }
@@ -514,13 +566,25 @@ export function createOllamaBrain({
   debug = DEBUG,
 }) {
   const history = []
-  const wireTools = tools.map(toOllamaTool)
+  const wireTools = tools
+    .map((t) => {
+      try {
+        return toOllamaTool(t)
+      } catch (err) {
+        // One unsupported schema (z.date, z.custom, a bare ZodObject) used to
+        // take the whole brain down at construction. Drop the tool and keep the
+        // rest answering.
+        console.error(`[jarvis] dropping tool ${t.name}: ${err?.message ?? err}`)
+        return null
+      }
+    })
+    .filter(Boolean)
   let current = null
   let closed = false
 
   const emit = (id, msg) => send({ ...msg, ask: id })
 
-  async function chat({ messages, signal, onDelta }) {
+  async function chat({ messages, signal, onDelta, useTools = true }) {
     const body = {
       model,
       messages,
@@ -533,14 +597,18 @@ export function createOllamaBrain({
         temperature: 0.4,
         top_p: 0.9,
       },
-      ...(wireTools.length ? { tools: wireTools } : {}),
+      ...(useTools && wireTools.length ? { tools: wireTools } : {}),
     }
 
+    // A stalled server or a runaway generation must not hold the turn — and the
+    // interface — open indefinitely. The barge-in controller still aborts
+    // sooner; this is the backstop for a server that simply stops talking.
+    const deadline = AbortSignal.timeout(CHAT_TIMEOUT_MS)
     const res = await fetch(`${host}/api/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal,
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     })
 
     if (!res.ok) {
@@ -555,36 +623,50 @@ export function createOllamaBrain({
     const calls = []
     const seen = new Set()
 
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
+    const consume = (line) => {
+      const trimmed = line.trim()
+      if (!trimmed) return
+      let obj
+      try {
+        obj = JSON.parse(trimmed)
+      } catch {
+        return
+      }
+      if (obj.error) throw new Error(String(obj.error))
+      const message = obj.message
+      if (message?.content) {
+        content += message.content
+        onDelta(message.content)
+      }
+      // Index within this chunk, not just name+args: two identical calls the
+      // model genuinely asked for are distinct, and collapsing them silently
+      // dropped one of them.
+      for (const [i, raw] of (message?.tool_calls ?? []).entries()) {
+        const call = normaliseCall(raw)
+        const key =
+          raw?.id ?? `${i}:${call.function.name}:${JSON.stringify(call.function.arguments)}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        calls.push(call)
+      }
+    }
 
-      let nl
-      while ((nl = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, nl).trim()
-        buffer = buffer.slice(nl + 1)
-        if (!line) continue
-        let obj
-        try {
-          obj = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (obj.error) throw new Error(String(obj.error))
-        const message = obj.message
-        if (message?.content) {
-          content += message.content
-          onDelta(message.content)
-        }
-        for (const raw of message?.tool_calls ?? []) {
-          const call = normaliseCall(raw)
-          const key = raw?.id ?? `${call.function.name}:${JSON.stringify(call.function.arguments)}`
-          if (seen.has(key)) continue
-          seen.add(key)
-          calls.push(call)
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let nl
+        while ((nl = buffer.indexOf('\n')) !== -1) {
+          consume(buffer.slice(0, nl))
+          buffer = buffer.slice(nl + 1)
         }
       }
+      // A stream truncated without a trailing newline still has a final object
+      // worth keeping; discarding it lost the last content or tool call.
+      consume(buffer)
+    } finally {
+      reader.cancel().catch(() => {})
     }
 
     return { content, toolCalls: calls }
@@ -627,22 +709,24 @@ export function createOllamaBrain({
     current = { controller, settled }
 
     let answer = ''
+    const stream = (delta) => {
+      answer += delta
+      emit(id, { type: 'text', delta })
+    }
     try {
+      let answered = false
       for (let step = 0; step < maxSteps; step += 1) {
+        if (controller.signal.aborted) return
         const messages = [
           { role: 'system', content: systemPrompt },
           ...trimHistory(history),
         ]
-        const reply = await chat({
-          messages,
-          signal: controller.signal,
-          onDelta: (delta) => {
-            answer += delta
-            emit(id, { type: 'text', delta })
-          },
-        })
+        const reply = await chat({ messages, signal: controller.signal, onDelta: stream })
 
-        if (!reply.toolCalls.length) break
+        if (!reply.toolCalls.length) {
+          answered = true
+          break
+        }
 
         history.push({
           role: 'assistant',
@@ -651,6 +735,7 @@ export function createOllamaBrain({
         })
 
         for (const call of reply.toolCalls) {
+          if (controller.signal.aborted) return
           const name = call.function.name
           emit(id, { type: 'tool', name })
           const result = await runTool(name, call.function.arguments)
@@ -659,6 +744,20 @@ export function createOllamaBrain({
         }
       }
 
+      // The step budget can run out on a tool round: the tool ran and its
+      // result is in history, but the model has never seen it, so without this
+      // final pass the turn ends with an empty `done` and no answer.
+      if (!answered && !controller.signal.aborted) {
+        const messages = [
+          { role: 'system', content: systemPrompt },
+          ...trimHistory(history),
+        ]
+        await chat({ messages, signal: controller.signal, onDelta: stream, useTools: false })
+      }
+
+      // An interrupt during the final tool must not report done: the client
+      // reads `done` as "this turn finished".
+      if (controller.signal.aborted) return
       emit(id, { type: 'done', text: answer.trim(), costUsd: null })
     } catch (err) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {

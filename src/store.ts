@@ -305,7 +305,9 @@ export const useStore = create<State>((set) => ({
       for (let i = next.length - 1; i >= 0; i--) {
         if (keep.length < 3 || next[i].hold === 'sticky') keep.unshift(next[i])
       }
-      return { panels: keep }
+      // A run of sticky panels must not grow without bound; the same six-card
+      // ceiling the blades use keeps the stack readable.
+      return { panels: keep.slice(-6) }
     }),
   // Panels marked sticky survive the turn boundary; the rest clear when the
   // user speaks again.
@@ -324,7 +326,16 @@ export const useStore = create<State>((set) => ({
       // A new blade comes to the front. Leaving the old focus in place would
       // open something the user asked for and then hide it behind what they
       // were looking at before.
-      return { blades: next, focusedBlade: blade.id }
+      //
+      // The expansion follows the same rule: keep it only when the blade being
+      // pushed is the one already expanded. Otherwise a different new blade
+      // would be invisible behind the expanded one, and an evicted id would
+      // leave `expandedBlade` stale — which makes Blades render nothing at all.
+      const expandedBlade =
+        s.expandedBlade === blade.id && next.some((b) => b.id === blade.id)
+          ? s.expandedBlade
+          : null
+      return { blades: next, focusedBlade: blade.id, expandedBlade }
     }),
   closeBlade: (id) =>
     set((s) => ({
@@ -408,7 +419,13 @@ export const useStore = create<State>((set) => ({
       // screen, and leaving a full-height article standing while the cards
       // around it vanish is the interface arguing with the instruction.
       const blades = what === 'transcript' ? s.blades : []
-      const cleared = { panels, turns, blades, focusedBlade: null, expandedBlade: null }
+      // Focus and expansion belong to the blades. Clearing only the transcript
+      // keeps them, so it must not silently collapse the open article.
+      const focus =
+        what === 'transcript'
+          ? { focusedBlade: s.focusedBlade, expandedBlade: s.expandedBlade }
+          : { focusedBlade: null, expandedBlade: null }
+      const cleared = { panels, turns, blades, ...focus }
       return what === 'all'
         ? { ...cleared, caption: '', activeTool: null }
         : cleared

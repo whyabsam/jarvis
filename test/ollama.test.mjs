@@ -13,6 +13,9 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   buildOllamaTools,
   createOllamaBrain,
@@ -217,4 +220,99 @@ test('the bridge banner names the configured model', async () => {
   }
 
   assert.match(log, /brain ollama · test-model:1b · http:\/\/127\.0\.0\.1:9/)
+})
+
+test('running out of steps on a tool round still produces an answer', async () => {
+  // maxSteps is 1: the only permitted step returns a tool call. The tool runs,
+  // but the model has not seen its result — the brain must take one more pass
+  // (without tools) so the turn does not end with an empty `done`.
+  const fake = await fakeOllama([
+    last({
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ function: { name: 'ui_theme', arguments: { accent: '#00ff00' } } }],
+    }),
+    last({ role: 'assistant', content: 'Done, sir.' }),
+  ])
+
+  const { frames, send } = collector()
+  const brain = createOllamaBrain({
+    send,
+    systemPrompt: 'You are JARVIS.',
+    tools: buildOllamaTools({ workspace: process.cwd() }),
+    model: 'test-model',
+    host: fake.host,
+    maxSteps: 1,
+  })
+
+  await brain.run(turns({ text: 'go green', id: 'ask-4' }))
+  await fake.close()
+
+  assert.equal(fake.requests.length, 2)
+  const done = frames.find((f) => f.type === 'done')
+  assert.equal(done.text, 'Done, sir.')
+  // The final pass must not advertise tools, or the model can loop again.
+  assert.equal(fake.requests[1].tools, undefined)
+})
+
+test('two identical tool calls in one message both run', async () => {
+  const fake = await fakeOllama([
+    last({
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { function: { name: 'ui_theme', arguments: { accent: '#ff0000' } } },
+        { function: { name: 'ui_theme', arguments: { accent: '#ff0000' } } },
+      ],
+    }),
+    last({ role: 'assistant', content: 'Twice.' }),
+  ])
+
+  const ui = []
+  const { frames, send } = collector()
+  const brain = createOllamaBrain({
+    send,
+    systemPrompt: 'You are JARVIS.',
+    tools: buildOllamaTools({
+      workspace: process.cwd(),
+      emitUi: (op, args) => ui.push({ op, args }),
+    }),
+    model: 'test-model',
+    host: fake.host,
+  })
+
+  await brain.run(turns({ text: 'twice', id: 'ask-5' }))
+  await fake.close()
+
+  assert.equal(frames.filter((f) => f.type === 'tool').length, 2)
+  assert.equal(ui.length, 2)
+})
+
+test('search_files cannot read credential files that read_file refuses', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jarvis-search-'))
+  try {
+    await writeFile(join(dir, 'note.txt'), 'SECRET_MARKER is in the open\n')
+    await writeFile(join(dir, '.env'), 'SECRET_MARKER=super-secret\n')
+
+    const tools = buildOllamaTools({ workspace: dir })
+    const search = tools.find((t) => t.name === 'search_files')
+    const res = await search.handler({ pattern: 'SECRET_MARKER', path: dir })
+    const text = res.content.map((c) => c.text).join('\n')
+
+    assert.match(text, /note\.txt/, 'the ordinary file should be found')
+    assert.doesNotMatch(text, /\.env/, 'the credential file must be skipped')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('list_files refuses a pattern that climbs out of the folder', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jarvis-list-'))
+  try {
+    const tools = buildOllamaTools({ workspace: dir })
+    const list = tools.find((t) => t.name === 'list_files')
+    await assert.rejects(() => list.handler({ path: dir, pattern: '../*' }), /stay inside/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
