@@ -23,6 +23,7 @@ import {
   watchPanels,
   watchBlades,
   watchCapture,
+  watchConfirm,
   watchUi,
   watchConnection,
   connectedLabels,
@@ -413,6 +414,9 @@ export default function App() {
     watchServers((servers) => store.getState().setConnected(servers))
     watchPanels((panel) => store.getState().pushPanel(panel))
     watchBlades((blade) => store.getState().pushBlade(blade))
+    // A destructive action is paused in the bridge until the HUD answers; this
+    // only puts the question on screen.
+    watchConfirm((req) => store.getState().setConfirm(req))
 
     /**
      * JARVIS asking to see something.

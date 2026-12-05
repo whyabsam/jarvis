@@ -14,18 +14,20 @@
  * measured weather question took 94 seconds with thinking on and a few seconds
  * with it off. A voice assistant cannot spend that on a sentence.
  *
- * The tool loop is bounded and every tool is read-only. There is no shell and
- * no write path at all in this file: the model can look, and it can drive the
- * interface, and that is the whole surface. `--writes` deliberately does
- * nothing here.
+ * The tool loop is bounded and, by default, every tool is read-only. There is
+ * no shell and no write path unless the user deliberately starts the bridge
+ * with full access: then `run_command`, `write_file`, `edit_file` and
+ * `delete_file` appear, and anything destructive asks the interface for
+ * confirmation before it runs. `--writes` is not enough on its own.
  *
  * Frames are tagged with the ask id, exactly as the Claude brain tags them, so
  * `src/lib/bridge.ts` needs no change: a superseded turn's tail is ignored by
  * the client rather than being read as the start of the next answer.
  */
 
-import { readFile, readdir, stat, glob } from 'node:fs/promises'
-import { isAbsolute, relative, resolve as resolvePath } from 'node:path'
+import { spawn } from 'node:child_process'
+import { mkdir, readFile, readdir, rm, stat, writeFile, glob } from 'node:fs/promises'
+import { dirname, isAbsolute, parse as parsePath, relative, resolve as resolvePath } from 'node:path'
 import { z } from 'zod'
 import { displayTools } from './panels.mjs'
 import { uiTools } from './ui.mjs'
@@ -150,6 +152,64 @@ const ok = (text) => ({ content: [{ type: 'text', text }] })
 
 class ToolError extends Error {}
 
+/**
+ * Commands that can destroy data or take the machine down.
+ *
+ * The list is deliberately blunt. A shell tool with no gate is one prompt
+ * injection away from `rm -rf ~`, and a 4B model will occasionally type the
+ * wrong path without any malice at all. False positives are cheap here — the
+ * user sees the command and can allow it — while a false negative is not.
+ *
+ * `format` is anchored to a drive letter and `format-volume` is separate, so
+ * `Get-Process | Format-Table` is not caught by accident.
+ */
+const DESTRUCTIVE_COMMAND = new RegExp(
+  [
+    String.raw`\brm\b`,
+    String.raw`\brmdir\b`,
+    String.raw`\bdel\b`,
+    String.raw`\berase\b`,
+    String.raw`\bformat(?:\.com)?\s+[a-z]:`,
+    String.raw`\bformat-volume\b`,
+    String.raw`\bdiskpart\b`,
+    String.raw`\bmkfs(?:\.\w+)?\b`,
+    String.raw`\bshutdown\b`,
+    String.raw`\breboot\b`,
+    String.raw`\bpoweroff\b`,
+    String.raw`\breg(?:\.exe)?\s+delete\b`,
+    String.raw`\bregedit\b`,
+    String.raw`\bbcdedit\b`,
+    String.raw`\bcipher\s+\/w\b`,
+    String.raw`\btakeown\b`,
+    String.raw`\bicacls\b`,
+    String.raw`\bnet\s+(?:user|localgroup)\b`,
+    String.raw`\bschtasks\b`,
+    String.raw`\btaskkill\b`,
+    String.raw`\b(?:kill|pkill|killall)\b`,
+    String.raw`\bstop-process\b`,
+    String.raw`\bstop-computer\b`,
+    String.raw`\brestart-computer\b`,
+    String.raw`\bclear-disk\b`,
+    String.raw`\binitialize-disk\b`,
+    String.raw`\bremove-partition\b`,
+    String.raw`\bremove-item\b`,
+    String.raw`\bset-executionpolicy\b`,
+    String.raw`\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f)`,
+    String.raw`\bnpm\s+(?:uninstall|remove|rm)\b`,
+    String.raw`\bpip(?:3)?\s+uninstall\b`,
+    String.raw`\bdd\s+if=`,
+    String.raw`:\(\)\s*\{`,
+    String.raw`\bmv\b`,
+    String.raw`\bmove-item\b`,
+    String.raw`\brename-item\b`,
+  ].join('|'),
+  'i',
+)
+
+export function isDestructiveCommand(command) {
+  return DESTRUCTIVE_COMMAND.test(String(command ?? ''))
+}
+
 function withTimeout(promise, ms) {
   let timer
   const timeout = new Promise((_, reject) => {
@@ -186,9 +246,7 @@ function fileTools(workspace, roots) {
     {
       name: 'read_file',
       description:
-        'Read a text file on this machine. Only files inside the JARVIS ' +
-        'workspace, the temp folder or folders the user opened are reachable. ' +
-        'Returns numbered lines.',
+        'Read a text file on this machine. Returns numbered lines.',
       inputSchema: {
         path: z.string().describe('Path, absolute or relative to the workspace.'),
         offset: z.number().int().min(1).optional().describe('First line, 1-based.'),
@@ -310,6 +368,243 @@ function fileTools(workspace, roots) {
         await walk(dir)
         if (!hits.length) return ok(`No matches for ${source} in ${label(dir)}.`)
         return ok(hits.join('\n'))
+      },
+    },
+  ]
+}
+
+// ---------------------------------------------------------------------------
+// Write tools — only present when the user grants full access
+// ---------------------------------------------------------------------------
+
+function confineTo(workspace, roots) {
+  return (p) => {
+    const raw = String(p ?? '.').trim() || '.'
+    const target = isAbsolute(raw) ? raw : resolvePath(workspace, raw)
+    const problem = pathProblem(target, { cwd: workspace, roots })
+    if (problem) throw new ToolError(problem)
+    return target
+  }
+}
+
+function labelFor(workspace, p) {
+  const rel = relative(workspace, p)
+  return rel && !rel.startsWith('..') ? rel : p
+}
+
+/** A confirmation request, answered by the interface. */
+const yes = async (confirm, title, detail, risk) => {
+  if (typeof confirm !== 'function') return false
+  return (await confirm({ title, detail, risk })) === true
+}
+
+function writeTools(workspace, roots, confirm) {
+  const confine = confineTo(workspace, roots)
+  const label = (p) => labelFor(workspace, p)
+
+  return [
+    {
+      name: 'write_file',
+      description:
+        'Create or overwrite a text file. Creating a new file is immediate; ' +
+        'overwriting an existing one asks the user first.',
+      inputSchema: {
+        path: z.string().describe('Path, absolute or relative to the workspace.'),
+        content: z.string().describe('The full new contents of the file.'),
+      },
+      handler: async (args) => {
+        const target = confine(args.path)
+        const content = String(args.content ?? '')
+        const exists = await stat(target)
+          .then((s) => s.isFile())
+          .catch(() => false)
+        if (exists) {
+          const okay = await yes(
+            confirm,
+            'Overwrite an existing file?',
+            `${label(target)} — ${byteSize(content.length)} will replace the current contents`,
+            'The old contents are lost.',
+          )
+          if (!okay) throw new ToolError('the user declined to overwrite that file')
+        }
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, content, 'utf8')
+        return ok(`Wrote ${byteSize(content.length)} to ${label(target)}.`)
+      },
+    },
+
+    {
+      name: 'edit_file',
+      description:
+        'Replace an exact string in a text file. The string must appear exactly ' +
+        'once unless `all` is set. Asks the user before changing the file.',
+      inputSchema: {
+        path: z.string().describe('Path, absolute or relative to the workspace.'),
+        find: z.string().describe('The exact text to replace.'),
+        replace: z.string().describe('What to put in its place.'),
+        all: z.boolean().optional().describe('Replace every occurrence.'),
+      },
+      handler: async (args) => {
+        const target = confine(args.path)
+        const find = String(args.find ?? '')
+        if (!find) throw new ToolError('the text to find is empty')
+        const raw = await readFile(target, 'utf8')
+        const count = raw.split(find).length - 1
+        if (!count) throw new ToolError('that text is not in the file')
+        if (count > 1 && !args.all) {
+          throw new ToolError(
+            `that text appears ${count} times; give more context or set all`,
+          )
+        }
+        const okay = await yes(
+          confirm,
+          'Edit a file?',
+          `${label(target)} — replace ${count} occurrence${count === 1 ? '' : 's'}`,
+          'The change is written immediately.',
+        )
+        if (!okay) throw new ToolError('the user declined that edit')
+        await writeFile(target, raw.split(find).join(String(args.replace ?? '')), 'utf8')
+        return ok(`Edited ${label(target)}.`)
+      },
+    },
+
+    {
+      name: 'delete_file',
+      description: 'Delete a file or folder. Always asks the user first.',
+      inputSchema: {
+        path: z.string().describe('Path, absolute or relative to the workspace.'),
+        recursive: z.boolean().optional().describe('Required to delete a folder and its contents.'),
+      },
+      handler: async (args) => {
+        const target = confine(args.path)
+        if (parsePath(target).root === target) throw new ToolError('refusing to delete a drive root')
+        const info = await stat(target).catch(() => null)
+        if (!info) throw new ToolError('there is nothing at that path')
+        const okay = await yes(
+          confirm,
+          info.isDirectory() ? 'Delete a folder?' : 'Delete a file?',
+          label(target),
+          info.isDirectory()
+            ? 'The folder and everything inside it are removed.'
+            : 'The file is removed.',
+        )
+        if (!okay) throw new ToolError('the user declined to delete that')
+        await rm(target, { recursive: Boolean(args.recursive), force: false })
+        return ok(`Deleted ${label(target)}.`)
+      },
+    },
+  ]
+}
+
+// ---------------------------------------------------------------------------
+// Shell — only present when the user grants full access
+// ---------------------------------------------------------------------------
+
+/** Kill a child and, on Windows, everything it spawned. */
+function killTree(child) {
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+    } else {
+      child.kill('SIGKILL')
+    }
+  } catch {
+    /* already gone */
+  }
+}
+
+function shellTools(workspace, roots, confirm) {
+  const confine = confineTo(workspace, roots)
+
+  return [
+    {
+      name: 'run_command',
+      description:
+        'Run a shell command on this machine (PowerShell on Windows, sh ' +
+        'elsewhere). Use it to open apps, inspect the system, run git, or do ' +
+        'anything the file tools cannot. Destructive commands ask the user ' +
+        'first. Returns stdout, stderr and the exit code.',
+      inputSchema: {
+        command: z.string().describe('The command line to run.'),
+        cwd: z.string().optional().describe('Working directory, default the workspace.'),
+        timeout_ms: z
+          .number()
+          .int()
+          .min(1000)
+          .max(120000)
+          .optional()
+          .describe('Timeout in milliseconds, default 30000.'),
+      },
+      handler: async (args) => {
+        const command = String(args.command ?? '').trim()
+        if (!command) throw new ToolError('a command is required')
+        const cwd = args.cwd ? confine(args.cwd) : workspace
+
+        if (isDestructiveCommand(command)) {
+          const okay = await yes(
+            confirm,
+            'Run a destructive command?',
+            command,
+            'This can delete or change files outside the workspace.',
+          )
+          if (!okay) throw new ToolError('the user declined that command')
+        }
+
+        const timeout = Math.min(Math.max(args.timeout_ms ?? 30_000, 1_000), 120_000)
+        const win = process.platform === 'win32'
+        const file = win ? 'powershell.exe' : '/bin/sh'
+        const argv = win
+          ? ['-NoProfile', '-NonInteractive', '-Command', command]
+          : ['-c', command]
+
+        const child = spawn(file, argv, {
+          cwd,
+          windowsHide: true,
+          env: process.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+
+        const cap = 20_000
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (d) => {
+          if (stdout.length < cap) stdout += d.toString()
+        })
+        child.stderr.on('data', (d) => {
+          if (stderr.length < cap) stderr += d.toString()
+        })
+
+        const result = await new Promise((resolve) => {
+          let settled = false
+          let timer = null
+          const finish = (code, signal, timedOut) => {
+            if (settled) return
+            settled = true
+            if (timer) clearTimeout(timer)
+            resolve({ code, signal, timedOut })
+          }
+          timer = setTimeout(() => {
+            killTree(child)
+            finish(null, 'timeout', true)
+          }, timeout)
+          child.on('error', (err) => {
+            stderr += `\n${err.message}`
+            finish(null, 'error', false)
+          })
+          child.on('close', (code, signal) => finish(code, signal, false))
+        })
+
+        const status = result.timedOut
+          ? 'timeout'
+          : (result.code ?? result.signal ?? 'unknown')
+        const out = [
+          `exit ${status}`,
+          stdout.trim() ? `stdout:\n${stdout.trim()}` : '',
+          stderr.trim() ? `stderr:\n${stderr.trim()}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+        return ok(out.slice(0, TOOL_TEXT_CAP))
       },
     },
   ]
@@ -486,7 +781,9 @@ function webTools() {
 
 /**
  * Every tool the local brain gets: the interface (display/blades and the ui_*
- * controls), the workspace, and the open web. Nothing that writes.
+ * controls), the workspace, and the open web. With `writes` or `shell` on, it
+ * also gets the file-changing and command tools; every destructive call is
+ * routed through `confirm` first.
  */
 export function buildOllamaTools({
   workspace,
@@ -495,6 +792,9 @@ export function buildOllamaTools({
   emitPanel = () => {},
   emitBlade = () => {},
   interface: withInterface = true,
+  writes = false,
+  shell = false,
+  confirm = async () => false,
 } = {}) {
   if (!workspace) throw new Error('buildOllamaTools needs a workspace')
   // `display` is dropped here on purpose. It composes markup into a blade, and
@@ -505,7 +805,14 @@ export function buildOllamaTools({
     (t) => t.name !== 'display',
   )
   const controls = withInterface ? uiTools(emitUi) : []
-  return [...display, ...controls, ...fileTools(workspace, roots), ...webTools()]
+  return [
+    ...display,
+    ...controls,
+    ...fileTools(workspace, roots),
+    ...(writes ? writeTools(workspace, roots, confirm) : []),
+    ...(shell ? shellTools(workspace, roots, confirm) : []),
+    ...webTools(),
+  ]
 }
 
 // ---------------------------------------------------------------------------

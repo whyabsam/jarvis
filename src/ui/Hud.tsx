@@ -7,6 +7,7 @@ import { Effects } from './Effects'
 import { Pointer } from './Pointer'
 import { GestureGuide } from './GestureGuide'
 import { Prompt } from './Prompt'
+import { Confirm } from './Confirm'
 
 const statusText: Record<Phase, string> = {
   offline: 'OFFLINE',
@@ -333,6 +334,10 @@ export function Hud({ onSubmit }: { onSubmit: (text: string) => void }) {
       {/* Above even the effects: the reticle shows where a press will land, and
           a press that lands under a flourish is a press you cannot aim. */}
       <Pointer />
+      {/* The safety gate sits above everything, including the reticle: while a
+          destructive action is pending, the only thing a click may do is
+          answer it. */}
+      <Confirm />
       {(gestures || looking) && (
         <div className="hands-live">
           {looking ? `LOOKING — ${looking.toUpperCase()}` : 'CAMERA ON · G TO STOP'}

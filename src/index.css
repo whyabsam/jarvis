@@ -321,6 +321,102 @@ body::after {
   text-align: center;
 }
 
+/* Confirmation dialog. Above everything, including the pointer reticle: while
+   a destructive action is pending, the only thing a click may do is answer it. */
+.confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--bg, #01060c) 62%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.confirm-card {
+  width: min(92vw, 560px);
+  padding: 20px 22px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, rgba(2, 8, 12, 0.96));
+  box-shadow:
+    0 30px 90px rgba(0, 0, 0, 0.7),
+    0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent) inset;
+}
+
+.confirm-kicker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: #ffb454;
+  text-transform: uppercase;
+}
+
+.confirm-title {
+  margin-top: 12px;
+  font-size: 15px;
+  letter-spacing: 0.03em;
+  color: #fff;
+}
+
+.confirm-detail {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  max-height: 34vh;
+  overflow: auto;
+  font: 12px/1.5 ui-monospace, monospace;
+  color: #cfe9e9;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(0, 0, 0, 0.34);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.confirm-risk {
+  margin: 10px 0 0;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: #ffb454;
+  opacity: 0.85;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.confirm-btn {
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  padding: 8px 14px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  cursor: pointer;
+}
+.confirm-btn:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.confirm-btn kbd {
+  opacity: 0.5;
+  margin-left: 4px;
+  border: none;
+  padding: 0;
+}
+.confirm-allow {
+  border-color: #ffb454;
+  color: #ffd9a0;
+}
+.confirm-allow:hover {
+  background: rgba(255, 180, 84, 0.12);
+}
+
 .hud-bottom {
   position: absolute;
   bottom: 60px;

@@ -13,12 +13,13 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildOllamaTools,
   createOllamaBrain,
+  isDestructiveCommand,
   toOllamaTool,
 } from '../bridge/ollama.mjs'
 
@@ -312,6 +313,114 @@ test('list_files refuses a pattern that climbs out of the folder', async () => {
     const tools = buildOllamaTools({ workspace: dir })
     const list = tools.find((t) => t.name === 'list_files')
     await assert.rejects(() => list.handler({ path: dir, pattern: '../*' }), /stay inside/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('destructive commands are recognised, harmless ones are not', () => {
+  for (const command of [
+    'rm -rf ~',
+    'del important.txt',
+    'format C:',
+    'shutdown /s /t 0',
+    'git reset --hard HEAD',
+    'Remove-Item -Recurse C:\\Users',
+    'taskkill /IM chrome.exe',
+  ]) {
+    assert.equal(isDestructiveCommand(command), true, command)
+  }
+  for (const command of [
+    'Get-Process | Format-Table',
+    'ls -la',
+    'git status',
+    'npm run build',
+    'echo hello',
+  ]) {
+    assert.equal(isDestructiveCommand(command), false, command)
+  }
+})
+
+test('shell and write tools exist only when full access is granted', () => {
+  const names = (opts) =>
+    buildOllamaTools({ workspace: process.cwd(), ...opts }).map((t) => t.name)
+
+  assert.ok(!names({}).includes('run_command'))
+  assert.ok(!names({}).includes('write_file'))
+  assert.ok(names({ writes: true }).includes('write_file'))
+  assert.ok(names({ shell: true }).includes('run_command'))
+})
+
+test('a destructive command is refused when the user declines', async () => {
+  const tools = buildOllamaTools({
+    workspace: process.cwd(),
+    shell: true,
+    confirm: async () => false,
+  })
+  const run = tools.find((t) => t.name === 'run_command')
+  await assert.rejects(() => run.handler({ command: 'rm -rf /tmp/jarvis-nope' }), /declined/)
+})
+
+test('a benign command runs without asking', async () => {
+  let asked = 0
+  const tools = buildOllamaTools({
+    workspace: process.cwd(),
+    shell: true,
+    confirm: async () => {
+      asked += 1
+      return true
+    },
+  })
+  const run = tools.find((t) => t.name === 'run_command')
+  const res = await run.handler({
+    command: process.platform === 'win32' ? 'Write-Output hello' : 'echo hello',
+  })
+  const text = res.content.map((c) => c.text).join('\n')
+  assert.match(text, /hello/)
+  assert.equal(asked, 0)
+})
+
+test('overwriting a file asks, and a refusal leaves it untouched', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jarvis-write-'))
+  try {
+    await writeFile(join(dir, 'a.txt'), 'old', 'utf8')
+    let asked = 0
+    const tools = buildOllamaTools({
+      workspace: dir,
+      writes: true,
+      confirm: async () => {
+        asked += 1
+        return false
+      },
+    })
+    const write = tools.find((t) => t.name === 'write_file')
+    await assert.rejects(
+      () => write.handler({ path: join(dir, 'a.txt'), content: 'new' }),
+      /declined/,
+    )
+    assert.equal(asked, 1)
+    assert.equal(await readFile(join(dir, 'a.txt'), 'utf8'), 'old')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('creating a new file needs no confirmation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jarvis-write-'))
+  try {
+    let asked = 0
+    const tools = buildOllamaTools({
+      workspace: dir,
+      writes: true,
+      confirm: async () => {
+        asked += 1
+        return false
+      },
+    })
+    const write = tools.find((t) => t.name === 'write_file')
+    await write.handler({ path: join(dir, 'new.txt'), content: 'hello' })
+    assert.equal(asked, 0)
+    assert.equal(await readFile(join(dir, 'new.txt'), 'utf8'), 'hello')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

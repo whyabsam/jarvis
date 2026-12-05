@@ -61,6 +61,20 @@ export type Turn = {
 }
 
 /**
+ * A destructive action waiting on the user.
+ *
+ * The bridge pauses the tool before it runs and pushes one of these; the HUD
+ * renders it as a modal and the answer goes back on the same socket. Until it
+ * is answered nothing has happened, so closing the page is a safe refusal.
+ */
+export type ConfirmRequest = {
+  id: string
+  title: string
+  detail: string
+  risk?: string
+}
+
+/**
  * An image JARVIS has put into orbit around the reactor.
  *
  * The reason this is a store record rather than something the scene owns: the
@@ -218,6 +232,8 @@ type State = {
   caption: string
   turns: Turn[]
   activeTool: string | null
+  /** A destructive action waiting for the user, or null. */
+  confirm: ConfirmRequest | null
   error: string | null
   connected: string[]
   /** Name of the speech-synthesis voice in use, shown in the HUD. */
@@ -256,6 +272,7 @@ type State = {
   setLevel: (l: number) => void
   setCaption: (c: string) => void
   setActiveTool: (t: string | null) => void
+  setConfirm: (c: ConfirmRequest | null) => void
   setError: (e: string | null) => void
   setConnected: (c: string[]) => void
   pushTurn: (t: Turn) => void
@@ -276,6 +293,7 @@ export const useStore = create<State>((set) => ({
   caption: '',
   turns: [],
   activeTool: null,
+  confirm: null,
   error: null,
   connected: [],
   voice: '',
@@ -361,6 +379,7 @@ export const useStore = create<State>((set) => ({
   setLevel: (level) => set({ level }),
   setCaption: (caption) => set({ caption }),
   setActiveTool: (activeTool) => set({ activeTool }),
+  setConfirm: (confirm) => set({ confirm }),
   setError: (error) => set({ error }),
   setConnected: (connected) => set({ connected }),
   pushTurn: (turn) => set((s) => ({ turns: [...s.turns.slice(-40), turn] })),

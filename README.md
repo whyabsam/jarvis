@@ -43,6 +43,8 @@ npm start               # runs the brain and the face together
 
 Then open the URL it prints ([http://localhost:5173](http://localhost:5173)) in **Chrome**, click **INITIALISE**, and say **"Hey Jarvis"**.
 
+Want the shell and file writes? Run `npm run start:full` instead. Destructive actions still ask for confirmation in the HUD.
+
 Prefer two terminals? Run them separately instead:
 
 ```
@@ -74,7 +76,7 @@ JARVIS is two processes. The browser is the face and the voice; the bridge is th
   │  "Hey Jarvis" wake word            │        │  Node · bridge/server.mjs        │
   │  local VAD  →  speech to text      │   ws   │  bridge/ollama.mjs               │
   │  reactor UI (Three.js + GLSL)      │◄─────► │   → Ollama /api/chat (loopback)  │
-  │  text to speech                    │  8787  │   → tool loop, read-only         │
+  │  text to speech                    │  8787  │   → tool loop (+ optional shell) │
   │  heads-up display                  │        │   → HUD + ui_* frames            │
   └────────────────────────────────────┘        └──────────────────────────────────┘
 ```
@@ -126,7 +128,7 @@ Capability detection lives in `src/lib/capabilities.ts`, which probes the bridge
 
 ## What JARVIS can do
 
-The local brain has fourteen read-only tools. Nothing writes, nothing shells out, nothing sends.
+By default the local brain has fourteen read-only tools: nothing writes, nothing shells out, nothing sends. Start it with `npm run start:full` (or set `JARVIS_FULL_ACCESS=1`) and it also gets a shell and file writes across every drive — but every destructive action is held behind a confirmation dialog in the HUD before it runs.
 
 ### The interface
 
@@ -145,6 +147,19 @@ So *"make it red, hide the systems list, put that render in orbit"* is a spoken 
 ### Files
 
 - `read_file`, `list_files`, `search_files` — confined to `~/.jarvis/workspace`, the temp directory and `JARVIS_FILE_ROOTS`. Paths that hold credentials (`~/.ssh`, `~/.claude`, `.env` files) are refused even inside those folders.
+
+### Full access (opt-in)
+
+Started with `npm run start:full`, or `JARVIS_FULL_ACCESS=1`, the brain also gets:
+
+- `run_command` — a shell (PowerShell on Windows, `sh` elsewhere) for opening apps, checking the system, running git, or anything the file tools cannot do.
+- `write_file` — create a file, or overwrite one after the user confirms.
+- `edit_file` — replace an exact string, after confirmation.
+- `delete_file` — remove a file or folder, always after confirmation.
+
+File tools reach every fixed drive in this mode. The confirmation dialog shows the exact command or path; Escape, the backdrop, or closing the page refuses. A confirmation that is never answered expires to "no" after ninety seconds.
+
+This is deliberately a real capability, not a sandboxed demo. The local model can be prompt-injected by a page it reads, so the gate is the thing that stands between a bad instruction and your files. Do not leave full access on when you are not at the machine.
 
 ### The web
 
@@ -197,8 +212,9 @@ Everything is optional. Frontend settings live in `.env.local` (copy `.env.examp
 | `JARVIS_DISABLE` | none | `interface` leaves the `ui_*` tools out entirely |
 | `JARVIS_ALLOWED_ORIGINS` | local dev | Extra WebSocket origins to accept |
 | `JARVIS_ALLOW_NO_ORIGIN` | off | Accept connections with no `Origin` header |
-| `JARVIS_WORKSPACE` | `~/.jarvis/workspace` | The agent's working directory; file tools are confined to it |
+| `JARVIS_WORKSPACE` | `~/.jarvis/workspace` | The agent's working directory; file tools are confined to it unless full access is on |
 | `JARVIS_FILE_ROOTS` | none | Extra folders the file tools and the `/file` endpoint may use |
+| `JARVIS_FULL_ACCESS` | off | `1` adds the shell and file-write tools; destructive actions still ask first |
 | `JARVIS_DEBUG` | off | `1` logs every tool call and agent message to the terminal |
 | `JARVIS_VOICE_ID` | none | ElevenLabs voice id |
 | `ELEVENLABS_API_KEY` | none | Optional; enables the ElevenLabs voice + Scribe |
@@ -250,8 +266,9 @@ The bridge's defences live in `bridge/server.mjs`, `bridge/ollama.mjs` and `brid
 
 - It listens on `127.0.0.1` and answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, which blocks DNS rebinding.
 - The WebSocket accepts only local dev origins (add more with `JARVIS_ALLOWED_ORIGINS`). Without that check, any tab you have open could drive every tool on the machine.
-- The tool set is **read-only by construction**: there is no shell, no write tool and no MCP client in the Ollama brain. There is no writes flag to turn on.
-- File tools resolve symlinks, stay inside the workspace, temp and `JARVIS_FILE_ROOTS`, and refuse credential paths even inside those.
+- By default the tool set is **read-only by construction**: there is no shell, no write tool and no MCP client in the Ollama brain. `JARVIS_FULL_ACCESS=1` is the only way to change that, and it is off unless asked for.
+- In full-access mode, destructive shell commands and every file write or delete are held behind an in-page confirmation dialog. Escape, the backdrop, closing the page, or ninety seconds of silence all refuse.
+- File tools resolve symlinks, stay inside the workspace, temp and `JARVIS_FILE_ROOTS` (or every fixed drive in full access), and refuse credential paths even inside those.
 - `/file`, `/img`, `/media`, `/page` and `web_fetch` validate the scheme, resolve DNS and refuse private and loopback addresses.
 - A strict CSP in `index.html`; model-authored panel markup is sanitised against a class allowlist.
 

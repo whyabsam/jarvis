@@ -7,8 +7,9 @@
  *
  * Ollama has no agent framework, so bridge/ollama.mjs runs the tool loop
  * itself: `/api/chat` answers with `tool_calls`, the bridge executes them
- * against a read-only registry — the HUD, the ui_* controls, the workspace and
- * the open web — and posts the results back until the model replies in prose.
+ * against the registry — the HUD, the ui_* controls, the workspace, the open
+ * web, and, when full access is granted, the shell and file writes — and posts
+ * the results back until the model replies in prose.
  *
  * No account, no API key, nothing leaves this machine except the pages JARVIS
  * deliberately reads.
@@ -30,7 +31,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { openRemote, proxyError, vetTarget, PROXY_UA } from './net.mjs'
 import { renderPage } from './page.mjs'
-import { fileRoots } from './policy.mjs'
+import { allRoots, fileRoots } from './policy.mjs'
 
 const PORT = Number(process.env.JARVIS_BRIDGE_PORT ?? 8787)
 
@@ -167,7 +168,17 @@ const WORKSPACE = resolvePath(
 )
 mkdirSync(WORKSPACE, { recursive: true })
 
-const TOOL_ROOTS = fileRoots({
+/**
+ * Full access: shell commands and file writes, across every drive.
+ *
+ * Off unless the user asks for it, by environment or `npm start -- --full`.
+ * Even then, destructive actions are routed through the interface's
+ * confirmation dialog; this flag opens the capability, not the safety gate.
+ */
+const FULL_ACCESS =
+  process.env.JARVIS_FULL_ACCESS === '1' || process.argv.includes('--full')
+
+const TOOL_ROOTS = (FULL_ACCESS ? allRoots : fileRoots)({
   workspace: WORKSPACE,
   extra: (process.env.JARVIS_FILE_ROOTS ?? '')
     .split(',')
@@ -290,11 +301,27 @@ const PROMPT_TOOLS = `Using tools:
 - If a tool fails or isn't connected, one plain sentence saying so.
 - If you don't know, say you don't know.`
 
+const PROMPT_ACCESS = FULL_ACCESS
+  ? `Full access to this machine:
+- \`run_command\` runs a shell command (PowerShell on Windows, sh elsewhere).
+  Use it for anything the file tools cannot do: opening an app, checking the
+  system, running git. Prefer the dedicated file tools for reading and writing.
+- \`write_file\`, \`edit_file\` and \`delete_file\` change files. Prefer editing an
+  existing file over rewriting it whole, and never delete anything you were not
+  asked to delete.
+- Anything destructive asks the user to confirm before it runs. The dialog shows
+  the exact command or path. If they decline, stop and say so in one sentence.
+- Never read a credential file (keys, tokens, .env) unless the user explicitly
+  asks for its contents. You can see it; that does not make it yours to use.
+`
+  : ''
+
 const SYSTEM_PROMPT = [
   PROMPT_CORE,
   PROMPT_BLADES,
   DISABLED.has('interface') ? '' : PROMPT_INTERFACE,
   PROMPT_TOOLS,
+  PROMPT_ACCESS,
 ].join('')
 
 /**
@@ -913,6 +940,12 @@ console.log(
     (ALLOW_NO_ORIGIN ? ' and clients that send no origin' : ''),
 )
 
+if (FULL_ACCESS) {
+  console.log(
+    '[jarvis] FULL ACCESS — shell and file writes are on; destructive actions ask first',
+  )
+}
+
 wss.on('connection', (socket) => {
   console.log('[jarvis] client connected')
 
@@ -921,13 +954,43 @@ wss.on('connection', (socket) => {
   }
 
   /**
-   * The tools are built per connection: every handler closes over this socket,
-   * so a panel or a retint is one frame away from the page that asked for it.
+   * Destructive actions wait here for the interface to answer.
+   *
+   * The dialog is the safety gate: the model can propose `rm -rf`, but nothing
+   * runs until a human clicks Allow. A request that is never answered expires
+   * to "no" rather than leaving the turn open for ever, and closing the socket
+   * denies everything still waiting.
    */
+  const confirms = new Map()
+  let confirmSeq = 0
+  const confirm = (req) =>
+    new Promise((resolve) => {
+      const id = `c${++confirmSeq}`
+      let timer = null
+      const settle = (allow) => {
+        if (!confirms.has(id)) return
+        confirms.delete(id)
+        if (timer) clearTimeout(timer)
+        resolve(allow)
+      }
+      timer = setTimeout(() => settle(false), 90_000)
+      confirms.set(id, settle)
+      send({
+        type: 'confirm',
+        id,
+        title: req.title,
+        detail: req.detail,
+        risk: req.risk,
+      })
+    })
+
   const tools = buildOllamaTools({
     workspace: WORKSPACE,
     roots: TOOL_ROOTS,
     interface: !DISABLED.has('interface'),
+    writes: FULL_ACCESS,
+    shell: FULL_ACCESS,
+    confirm,
     emitUi: (op, args) => send({ type: 'ui', op, args }),
     emitPanel: (panel) => send({ type: 'panel', panel }),
     emitBlade: (blade) => send({ type: 'blade', blade }),
@@ -939,7 +1002,14 @@ wss.on('connection', (socket) => {
   // this brain actually has, rather than remote servers it might reach.
   send({
     type: 'ready',
-    servers: [`ollama · ${OLLAMA_MODEL}`, 'hud', 'ui', 'files', 'web'],
+    servers: [
+      `ollama · ${OLLAMA_MODEL}`,
+      'hud',
+      'ui',
+      'files',
+      'web',
+      ...(FULL_ACCESS ? ['shell', 'write'] : []),
+    ],
   })
 
   /** Resolves the pending asked turn into the brain's input generator. */
@@ -1000,12 +1070,19 @@ wss.on('connection', (socket) => {
     if (msg.type === 'interrupt') {
       settling = Promise.resolve(brain.interrupt()).catch(() => {})
     }
+
+    if (msg.type === 'confirm' && typeof msg.id === 'string') {
+      confirms.get(msg.id)?.(msg.allow === true)
+    }
   })
 
   socket.on('close', () => {
     console.log('[jarvis] client disconnected')
     closed = true
     deliver?.(null)
+    // Nobody is left to approve anything; refuse rather than hang.
+    for (const settle of [...confirms.values()]) settle(false)
+    confirms.clear()
     brain.close()
   })
 })

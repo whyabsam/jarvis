@@ -1,4 +1,4 @@
-import type { Blade, Panel } from '../store'
+import type { Blade, ConfirmRequest, Panel } from '../store'
 import { BRIDGE_WS_URL } from '../config'
 
 /**
@@ -37,6 +37,10 @@ type Frame = {
   seconds?: number
   when?: string
   servers?: Array<string | { name?: string }>
+  title?: string
+  detail?: string
+  risk?: string
+  allow?: boolean
 }
 
 /** Every question gets an id so its answer can be told from anyone else's. */
@@ -83,6 +87,25 @@ export type CaptureResult = { data?: string; mimeType?: string; error?: string }
 let onCapture: ((req: CaptureRequest) => Promise<CaptureResult>) | null = null
 export function watchCapture(fn: (req: CaptureRequest) => Promise<CaptureResult>) {
   onCapture = fn
+}
+
+/**
+ * A destructive action the bridge is holding until the user decides.
+ *
+ * Unlike a capture, nothing is asked back through this callback: the frame
+ * lands in the store, the HUD renders a modal, and the answer goes out through
+ * `answerConfirm`. That keeps the socket module free of UI state.
+ */
+let onConfirm: ((req: ConfirmRequest) => void) | null = null
+export function watchConfirm(fn: (req: ConfirmRequest) => void) {
+  onConfirm = fn
+}
+
+/** Answer the confirmation dialog the bridge is waiting on. */
+export function answerConfirm(id: string, allow: boolean): void {
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ type: 'confirm', id, allow }))
+  }
 }
 
 /** Blades arrive the same way panels do — pushed mid-turn, so the article is
@@ -213,6 +236,13 @@ function dispatch(ws: WebSocket) {
       // A `ui` frame with no args is normal — reset and clear take none — so an
       // absent args object is an empty one, not a reason to drop the command.
       onUi?.(msg.op, (msg.args ?? {}) as Record<string, unknown>)
+    } else if (msg.type === 'confirm' && msg.id) {
+      onConfirm?.({
+        id: msg.id,
+        title: msg.title ?? 'Confirmation required',
+        detail: msg.detail ?? '',
+        risk: msg.risk,
+      })
     }
   })
 }

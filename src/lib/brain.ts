@@ -1,5 +1,5 @@
 import * as bridge from './bridge'
-import type { Blade, Panel } from '../store'
+import type { Blade, ConfirmRequest, Panel } from '../store'
 
 export type { AskHandlers, ConnectionState } from './bridge'
 
@@ -66,6 +66,16 @@ export function watchCapture(
   fn: (req: bridge.CaptureRequest) => Promise<bridge.CaptureResult>,
 ): void {
   bridge.watchCapture(fn)
+}
+
+/** A destructive action the bridge is holding for the user's decision. */
+export function watchConfirm(fn: (req: ConfirmRequest) => void): void {
+  bridge.watchConfirm(fn)
+}
+
+/** Answer that confirmation. */
+export function answerConfirm(id: string, allow: boolean): void {
+  bridge.answerConfirm(id, allow)
 }
 
 /**

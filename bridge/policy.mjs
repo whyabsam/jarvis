@@ -23,7 +23,7 @@
  */
 
 import { lookup } from 'node:dns/promises'
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
@@ -261,6 +261,32 @@ export function fileRoots({ workspace, extra = [] }) {
         return resolvePath(root)
       }
     })
+}
+
+/**
+ * Every root, for the deliberate full-access mode.
+ *
+ * The default roots exist to keep a read-only assistant inside a sandbox. When
+ * the user grants full access, the sandbox is the machine, so the file tools
+ * must reach every fixed drive rather than only the one the workspace sits on.
+ * The credential rules in `pathProblem` still apply: a shell can read anything
+ * anyway, but the file tools should not hand over a private key by accident.
+ */
+export function allRoots({ workspace, extra = [] }) {
+  const roots = fileRoots({ workspace, extra })
+  if (process.platform === 'win32') {
+    for (let c = 'A'.charCodeAt(0); c <= 'Z'.charCodeAt(0); c++) {
+      const drive = `${String.fromCharCode(c)}:\\`
+      try {
+        if (statSync(drive).isDirectory()) roots.push(realpathSync(drive))
+      } catch {
+        /* no such drive */
+      }
+    }
+  } else {
+    roots.push('/')
+  }
+  return [...new Set(roots)]
 }
 
 /** Why `target` may not be touched, or null if it may. */

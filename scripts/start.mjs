@@ -108,6 +108,10 @@ process.on('SIGTERM', () => shutdown(0))
  */
 const port = process.env.PORT
 const bridgeEnv = {}
+if (process.argv.includes('--full')) {
+  bridgeEnv.JARVIS_FULL_ACCESS = '1'
+  console.log('  full access requested: shell and file writes, with a confirmation gate.\n')
+}
 if (port) {
   const base = `http://localhost:${port},http://127.0.0.1:${port}`
   // Merge rather than replace: a user who already listed a LAN origin should
